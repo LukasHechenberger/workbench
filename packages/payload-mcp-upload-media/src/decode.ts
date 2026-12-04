@@ -53,6 +53,42 @@ async function detectMimeType(bytes: Buffer): Promise<SupportedMimeType | undefi
   }
 }
 
+/**
+ * Checks that a file's content is an image of the claimed MIME type, detected from its bytes (an
+ * SVG or HTML file, or a JPEG, claimed as `image/png` is refused). Throws an `UploadMediaError`.
+ */
+export async function checkImageContent(bytes: Buffer, mimeType: string) {
+  const detectedMimeType = await detectMimeType(bytes);
+  if (!detectedMimeType) {
+    throw new UploadMediaError(
+      `The file isn't a readable image of a supported format (${supportedMimeTypes.join(', ')}).`,
+    );
+  }
+  if (detectedMimeType !== mimeType) {
+    throw new UploadMediaError(
+      `The file is ${detectedMimeType}, not ${mimeType}. Send its actual MIME type.`,
+    );
+  }
+}
+
+/** The base name of an uploaded file's name. Throws an `UploadMediaError` if there is none. */
+export function checkFilename(filename: string) {
+  const name = path.basename(filename.trim());
+  if (!name || name === '.' || name === '..') {
+    throw new UploadMediaError('`filename` must be a file name, e.g. "photo.webp".');
+  }
+  return name;
+}
+
+/** Checks a claimed MIME type against the accepted ones. Throws an `UploadMediaError`. */
+export function checkMimeType(mimeType: string, mimeTypes: readonly string[]) {
+  if (!mimeTypes.includes(mimeType)) {
+    throw new UploadMediaError(
+      `Unsupported MIME type "${mimeType}". Upload one of: ${mimeTypes.join(', ')}.`,
+    );
+  }
+}
+
 /** The limits `decodeUpload` checks */
 export type DecodeUploadOptions = {
   /** The accepted MIME types. Default: all of `supportedMimeTypes` */
@@ -73,11 +109,7 @@ export async function decodeUpload(
   { data, filename, mimeType }: { data: string; filename: string; mimeType: string },
   { mimeTypes = supportedMimeTypes, maxBytes = defaultMaxBytes }: DecodeUploadOptions = {},
 ): Promise<DecodedUpload> {
-  if (!(mimeTypes as readonly string[]).includes(mimeType)) {
-    throw new UploadMediaError(
-      `Unsupported MIME type "${mimeType}". Upload one of: ${mimeTypes.join(', ')}.`,
-    );
-  }
+  checkMimeType(mimeType, mimeTypes);
 
   // A data URL works too
   const base64 = data.replace(/^data:[^,]*;base64,/, '').replaceAll(/\s/g, '');
@@ -96,23 +128,8 @@ export async function decodeUpload(
   const bytes = Buffer.from(base64, 'base64');
   if (bytes.byteLength === 0) throw new UploadMediaError('`data` is empty.');
 
-  // The format is detected from the content: an SVG or HTML file sent as `image/png` is refused
-  const detectedMimeType = await detectMimeType(bytes);
-  if (!detectedMimeType) {
-    throw new UploadMediaError(
-      `The file isn't a readable image of a supported format (${mimeTypes.join(', ')}).`,
-    );
-  }
-  if (detectedMimeType !== mimeType) {
-    throw new UploadMediaError(
-      `The file is ${detectedMimeType}, not ${mimeType}. Send its actual MIME type.`,
-    );
-  }
-
-  const name = path.basename(filename.trim());
-  if (!name || name === '.' || name === '..') {
-    throw new UploadMediaError('`filename` must be a file name, e.g. "photo.webp".');
-  }
+  await checkImageContent(bytes, mimeType);
+  const name = checkFilename(filename);
 
   return { data: bytes, mimetype: mimeType, name, size: bytes.byteLength };
 }

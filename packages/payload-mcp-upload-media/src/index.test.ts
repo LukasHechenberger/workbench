@@ -1,73 +1,16 @@
 import { describe, expect, mock, test } from 'bun:test';
-import type { MCPAccessSettings, MCPPluginConfig } from '@payloadcms/plugin-mcp';
+import type { MCPAccessSettings } from '@payloadcms/plugin-mcp';
 import type { PayloadRequest } from 'payload';
 import { z } from 'zod';
-import { mcpAccessSettingsContextKey, type UploadMediaOptions, withUploadMedia } from '.';
-import { base64, rejectionMessage } from './test-utilities';
-
-const localized = {
-  localization: { localeCodes: ['en', 'de', 'fr', 'it'], defaultLocale: 'en' },
-};
-const notLocalized = { localization: false };
-
-const mediaPluginOptions: MCPPluginConfig = { collections: { media: { enabled: true } } };
-
-/** A request of an MCP API key with these settings, recording the Local API calls */
-function mcpRequest({
-  config = localized,
-  settings = { media: { create: true } },
-  failingLocale,
-}: {
-  config?: object;
-  settings?: Record<string, unknown>;
-  failingLocale?: string;
-} = {}) {
-  const user = { id: 'admin' };
-  const create = mock(async (_options: Record<string, unknown>) => ({
-    id: 7,
-    url: '/api/media/file/shot.png',
-    filename: 'shot.png',
-    mimeType: 'image/png',
-  }));
-  const update = mock(async ({ locale }: Record<string, unknown>) => {
-    if (locale === failingLocale) throw new Error('Database down');
-    return {
-      id: 7,
-      url: `/api/media/file/shot-${String(locale)}.png`,
-      filename: `shot-${String(locale)}.png`,
-      mimeType: 'image/png',
-    };
-  });
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a stand-in with what the tool uses
-  const req = {
-    payload: { config, create, update },
-    user,
-    context: {},
-  } as unknown as PayloadRequest;
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the settings the tool reads
-  const accessSettings = { ...settings, user } as unknown as MCPAccessSettings;
-
-  return { req, user, create, update, accessSettings };
-}
-
-/**
- * The plugin options with the tool, and a way to call it as `@payloadcms/plugin-mcp` does: first
- * `overrideAuth`, then the tool's handler
- */
-function setup(options?: UploadMediaOptions, pluginOptions = mediaPluginOptions) {
-  const withTool = withUploadMedia(pluginOptions, options);
-  const tool = withTool.mcp?.tools?.at(-1);
-  if (!tool) throw new Error('No tool');
-
-  const call = async (args: Record<string, unknown>, request = mcpRequest()) => {
-    await withTool.overrideAuth?.(request.req, async () => request.accessSettings);
-    const parameters = z.object(tool.parameters);
-    const result = await tool.handler(args, request.req, {});
-    return { parameters, result: JSON.parse(result.content[0]?.text ?? 'null') as unknown };
-  };
-
-  return { withTool, tool, call };
-}
+import { mcpAccessSettingsContextKey, withUploadMedia } from '.';
+import {
+  base64,
+  mcpRequest,
+  mediaPluginOptions,
+  notLocalized,
+  rejectionMessage,
+  setup,
+} from './test-utilities';
 
 const png = async (alt?: unknown) => ({
   data: await base64('png'),
@@ -92,7 +35,12 @@ describe('withUploadMedia', () => {
 
     expect(withTool.userCollection).toBe('admins');
     expect(withTool.mcp?.serverOptions).toEqual({ instructions: 'Be nice' });
-    expect(withTool.mcp?.tools?.map((tool) => tool.name)).toEqual(['other', 'uploadMedia']);
+    expect(withTool.mcp?.tools?.map((tool) => tool.name)).toEqual([
+      'other',
+      'uploadMedia',
+      'createMediaUpload',
+      'completeMediaUpload',
+    ]);
   });
 
   test('keeps the access settings of your own `overrideAuth` in `req.context`', async () => {
@@ -159,6 +107,8 @@ describe('uploadMedia', () => {
       url: '/api/media/file/shot-fr.png',
       filename: 'shot-fr.png',
       mimeType: 'image/png',
+      width: 4,
+      height: 4,
     });
     expect(create).toHaveBeenCalledWith(
       expect.objectContaining({

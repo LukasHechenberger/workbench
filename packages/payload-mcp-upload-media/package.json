@@ -28,6 +28,10 @@
     ".": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
+    },
+    "./vercel-blob": {
+      "types": "./dist/vercel-blob.d.ts",
+      "default": "./dist/vercel-blob.js"
     }
   },
   "publishConfig": {
@@ -41,15 +45,22 @@
   "devDependencies": {
     "@payloadcms/plugin-mcp": "3.90.2",
     "@types/node": "^24.0.0",
+    "@vercel/blob": "2.3.1",
     "payload": "3.90.2",
     "sharp": "0.34.5",
     "zod": "3.25.76"
   },
   "peerDependencies": {
     "@payloadcms/plugin-mcp": "^3.88.0",
+    "@vercel/blob": "^2.3.0",
     "payload": "^3.88.0",
     "sharp": ">=0.33.0",
     "zod": "^3.25.50"
+  },
+  "peerDependenciesMeta": {
+    "@vercel/blob": {
+      "optional": true
+    }
   },
   "engines": {
     "node": ">=20.9"

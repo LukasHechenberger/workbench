@@ -1,12 +1,17 @@
 # @lhechenberger/payload-mcp-upload-media
 
-An `uploadMedia` tool for [Payload](https://payloadcms.com)'s MCP plugin ([`@payloadcms/plugin-mcp`](https://payloadcms.com/docs/plugins/mcp)): an agent uploads an image, with its alt text per locale, to an upload collection.
+Image upload tools for [Payload](https://payloadcms.com)'s MCP plugin ([`@payloadcms/plugin-mcp`](https://payloadcms.com/docs/plugins/mcp)): an agent uploads an image, with its alt text per locale, to an upload collection.
 
-The plugin's own `create<Collection>` tool has no file parameter, so an agent can't add images to the media library through it. `uploadMedia` takes the file as base64, checks it, and creates the document through Payload's access control and the collection's normal upload path.
+The plugin's own `create<Collection>` tool has no file parameter, so an agent can't add images to the media library through it. This package adds:
+
+- **`createMediaUpload` and `completeMediaUpload`**, a two-step upload for files on disk: the agent gets a short-lived upload URL, sends the file with `curl`, and then has the document created. The file's content never goes through the model.
+- **`uploadMedia`**, which takes a small file as base64 in a single tool call.
+
+Both check the file and create the document through Payload's access control and the collection's normal upload path.
 
 ## Installation
 
-Needs Payload and `@payloadcms/plugin-mcp` 3.88 or newer, [`sharp`](https://sharp.pixelplumbing.com) (which Payload apps with image uploads usually have already) and `zod` 3 (the version the MCP plugin uses).
+Needs Payload and `@payloadcms/plugin-mcp` 3.88 or newer, [`sharp`](https://sharp.pixelplumbing.com) (which Payload apps with image uploads usually have already) and `zod` 3 (the version the MCP plugin uses). [`@vercel/blob`](https://vercel.com/docs/vercel-blob) 2.3+ is only needed for [uploads straight to Vercel Blob](#uploads-straight-to-vercel-blob).
 
 ```sh
 npm install @lhechenberger/payload-mcp-upload-media
@@ -32,39 +37,111 @@ export default buildConfig({
       withUploadMedia({
         collections: {
           // `true` enables all operations, or pick them: `enabled: { find: true, create: true }`.
-          // `create` must be among them: the tool checks the key's "Media: create" setting.
+          // `create` must be among them: the tools check the key's "Media: create" setting.
           media: { enabled: true },
         },
-        // ...your other plugin options, including your own `mcp.tools` and `overrideAuth`
+        // ...your other plugin options, including your own `mcp.tools`, `overrideAuth` and
+        // `overrideApiKeyCollection`
       }),
     ),
   ],
 });
 ```
 
-`withUploadMedia` adds the tool to `mcp.tools` and chains `overrideAuth`: it calls your own `overrideAuth` (or, without one, the plugin's default API key resolver) and keeps the key's access settings in `req.context`, since custom tools only get `req`.
+`withUploadMedia`:
 
-Then, on an MCP API key in the admin, enable **Media: create** and the tool's own **uploadMedia** checkbox. The key's user also needs `create` access to the collection: the tool runs with `overrideAccess: false` as that user.
+- adds the three tools to `mcp.tools`,
+- chains `overrideAuth`: it calls your own `overrideAuth` (or, without one, the plugin's default API key resolver) and keeps the key's access settings in `req.context`, since custom tools only get `req`,
+- adds the upload route of the two-step upload to the MCP API keys collection, through `overrideApiKeyCollection` (yours runs first): `PUT /api/payload-mcp-api-keys/media-upload/:id`.
+
+Then, on an MCP API key in the admin, enable **Media: create** and the tools' own checkboxes (**uploadMedia**, **createMediaUpload**, **completeMediaUpload**). The key's user also needs `create` access to the collection: the tools run with `overrideAccess: false` as that user.
 
 ### Migration
 
-The MCP plugin gives every custom tool a checkbox on the API keys collection, `payload-mcp-tool.<toolName>`, stored in the column `payload_mcp_api_keys.payload_mcp_tool_<tool_name>` (`DEFAULT true`). On Postgres or SQLite, create a migration after adding the tool:
+The MCP plugin gives every custom tool a checkbox on the API keys collection, `payload-mcp-tool.<toolName>`, stored in the column `payload_mcp_api_keys.payload_mcp_tool_<tool_name>` (`DEFAULT true`). On Postgres or SQLite, create a migration after adding the tools:
 
 ```sh
-npx payload migrate:create mcp-upload-media-tool
+npx payload migrate:create mcp-upload-media-tools
 ```
 
-It adds one column, e.g.:
+It adds one column per tool:
 
 ```sql
 ALTER TABLE "payload_mcp_api_keys" ADD COLUMN "payload_mcp_tool_upload_media" boolean DEFAULT true;
+ALTER TABLE "payload_mcp_api_keys" ADD COLUMN "payload_mcp_tool_create_media_upload" boolean DEFAULT true;
+ALTER TABLE "payload_mcp_api_keys" ADD COLUMN "payload_mcp_tool_complete_media_upload" boolean DEFAULT true;
 ```
 
-A custom tool `name` changes the column's name.
+Custom tool names change the column names. The two-step upload keeps its uploads in Payload's KV store (`payload.kv`): with the default database KV adapter, that's the `payload-kv` collection, which Payload 3.88+ already has.
 
-## What the tool does
+## The two-step upload
 
-The agent calls it with:
+An agent writes every tool argument itself, token by token. A screenshot of 1 MB is 1.3 MB of base64: slow and expensive to write, it fills the agent's context, and a truncated or mistyped character corrupts the file. So the file goes outside MCP:
+
+1. **`createMediaUpload`** takes `filename`, `mimeType`, the exact `size` in bytes and the alt text per locale. It checks the API key ("Media: create"), the user's access to the collection, the MIME type and the size, and returns:
+
+   ```json
+   {
+     "uploadId": "4f6c…",
+     "method": "PUT",
+     "uploadUrl": "https://cms.example.com/api/payload-mcp-api-keys/media-upload/4f6c…?token=…",
+     "headers": { "content-type": "image/png" },
+     "curl": "curl --fail-with-body -X PUT -H 'content-type: image/png' --data-binary @<path-to-file> 'https://cms.example.com/api/…'",
+     "expiresAt": "2026-01-01T12:10:00.000Z",
+     "next": "Run `curl` with the file's path in place of <path-to-file> (…), then call completeMediaUpload with uploadId \"4f6c…\"."
+   }
+   ```
+
+2. **The agent runs the `curl` command** with the file's path. The bytes go from disk to the server, not through the model.
+3. **`completeMediaUpload`** takes the `uploadId`. It checks that the upload belongs to the same API key and hasn't expired, that the file's size matches, and that its content is an accepted image of the announced type (detected from its bytes, not the claimed MIME type). Then it creates the document through the collection's normal upload path, sets the alt text per locale and returns `{ id, url, filename, mimeType, width, height }`. The staged file is deleted afterwards, also when the file is refused.
+
+Security:
+
+- The upload URL works **once** and expires after **10 minutes** (`expiresIn`). It is bound to the upload's API key, file name, size and MIME type. Its token is random, and only its hash is stored.
+- `completeMediaUpload` only completes uploads that the same API key created.
+- Files whose bytes aren't an accepted image (an HTML or SVG file, or a JPEG claimed as `image/png`) are refused and deleted.
+- Abandoned uploads (never completed before they expired) are deleted, with their files, whenever a new upload starts. To clean up sooner, call `cleanupMediaUploads(payload)` from a scheduled job.
+
+If the Payload app is behind Vercel's Deployment Protection (e.g. preview deployments), the `curl` request needs the same bypass the MCP client uses, e.g. `-H 'x-vercel-protection-bypass: <secret>'`.
+
+### Where the file goes
+
+By default (`routeStorage()`), the upload URL is a route on the Payload server itself. It takes the raw file and keeps it in Payload's KV store until `completeMediaUpload`. This works with any database and storage adapter, also locally. On Vercel, the request body limit of 4.5 MB applies, so it takes files up to **4 MB**.
+
+#### Uploads straight to Vercel Blob
+
+With `vercelBlobStorage()`, the agent uploads straight to a Vercel Blob store, so the 4.5 MB limit doesn't apply (20 MB by default):
+
+```ts
+import { withUploadMedia } from '@lhechenberger/payload-mcp-upload-media';
+import { vercelBlobStorage } from '@lhechenberger/payload-mcp-upload-media/vercel-blob';
+
+mcpPlugin(
+  withUploadMedia(mcpOptions, {
+    twoStep: { storage: vercelBlobStorage() },
+  }),
+);
+```
+
+`createMediaUpload` then returns a Blob client token (in the `authorization` header) that is bound to the upload's path, size, MIME type and expiry. `completeMediaUpload` downloads the staged file from the store, creates the document (so the collection's own storage adapter stores it as usual, e.g. `@payloadcms/storage-vercel-blob`) and deletes the staged file. Without a token (`BLOB_READ_WRITE_TOKEN` or the `token` option), e.g. locally, the default route takes over.
+
+| Option       | Default                             | Description                                                               |
+| ------------ | ----------------------------------- | ------------------------------------------------------------------------- |
+| `token`      | `process.env.BLOB_READ_WRITE_TOKEN` | The store's read-write token.                                             |
+| `access`     | `'public'`                          | The store's access, as for `put`: `'public'` or `'private'`.              |
+| `prefix`     | `'mcp-uploads/'`                    | The folder of the staged files in the store.                              |
+| `maxBytes`   | 20 MB                               | The largest file. Payload's `upload.limits` and sharp also apply.         |
+| `apiVersion` | `'12'`                              | The Blob API version the upload request names (that of `@vercel/blob` 2). |
+
+The staged files of a public store are public under an unguessable path until they are completed or cleaned up.
+
+#### Other storages
+
+A storage is an object with `name`, `maxBytes`, an optional `available()`, and `prepare`, `read` and `remove` (see the `UploadStorage` type). S3 or R2 presigned `PUT` URLs fit the same shape.
+
+## `uploadMedia`: base64 in the tool call
+
+For small files (about 50 KB, e.g. an icon), or agents that can't run `curl`:
 
 | Parameter  | Content                                                                                                                                                                    |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -73,27 +150,23 @@ The agent calls it with:
 | `mimeType` | The file's MIME type: `image/jpeg`, `image/png`, `image/webp`, `image/gif` or `image/avif`.                                                                                |
 | `alt`      | The alt text per locale, e.g. `{ "en": "A red bike", "de": "Ein rotes Fahrrad" }`. The default locale's is required. Without `localization` in the config, a plain string. |
 
-It returns the new document's `{ id, url, filename, mimeType }`.
+It returns the new document's `{ id, url, filename, mimeType, width, height }`. Its description points agents to the two-step upload for anything bigger.
 
-- **Checks the file.** sharp detects the real format, so the content must match `mimeType`: an SVG or HTML file sent as `image/png` is refused. (libvips reads AVIF as `heif` with `av1` compression; other HEIF files are refused.)
-- **Checks the API key.** Its "\<Collection\>: create" setting must be on.
-- **Creates the document in the default locale**, as the API key's user (`overrideAccess: false`), then **updates it once per other locale** that has a text. Those updates are made without `req`: cloud storage plugins keep the uploaded file in `req.context`, so an update on the same request would upload the file again under a new name (seen with Vercel Blob).
+By default, it takes files up to **3 MB**: the tool call is a JSON body with the file as base64, which is 4/3 of the file's size, and Vercel rejects function request bodies over 4.5 MB. The size is computed from the base64 length before decoding, so an oversized file isn't held in memory twice, and the error tells the agent to shrink the image (scale it down, or save it as WebP or JPEG at a lower quality).
+
+## What all tools do
+
+- **Check the file.** sharp detects the real format, so the content must match `mimeType`: an SVG or HTML file sent as `image/png` is refused. (libvips reads AVIF as `heif` with `av1` compression; other HEIF files are refused.)
+- **Check the API key.** Its "\<Collection\>: create" setting must be on.
+- **Create the document in the default locale**, as the API key's user (`overrideAccess: false`), then **update it once per other locale** that has a text. Those updates are made without `req`: cloud storage plugins keep the uploaded file in `req.context`, so an update on the same request would upload the file again under a new name (seen with Vercel Blob).
 - **If a locale update fails**, the error names the created document's id, so the agent fixes that locale with an update instead of uploading the file again.
-- **Returns the latest state**, since a storage adapter may rename the file on a write.
+- **Return the latest state**, since a storage adapter may rename the file on a write.
 
 The locales and the default locale come from the config's `localization`, when the MCP endpoint handles a request.
 
-### Storage adapters
-
 The file goes through the collection's normal upload path (`payload.create` with `file`), so whatever stores the collection's files stores it: a storage adapter (`@payloadcms/storage-vercel-blob`, `@payloadcms/storage-s3`, …) or the local `staticDir`. Image sizes, `focalPoint` and the collection's hooks work as for an upload in the admin.
 
-### Size limit
-
-By default, files up to **3 MB** are accepted. The tool call is a JSON body with the file as base64, which is 4/3 of the file's size, and Vercel rejects function request bodies over 4.5 MB: a 3 MB file is a 4 MB call. The size is computed from the base64 length before decoding, so an oversized file isn't held in memory twice, and the error tells the agent to shrink the image (scale it down, or save it as WebP or JPEG at a lower quality). Raise `maxBytes` only if your host takes bigger bodies.
-
-### No URL download
-
-The tool doesn't download images from URLs: fetching an agent-supplied URL on the server would need a host allowlist against SSRF (requests to internal addresses). The agent downloads the image and sends its content.
+The tools don't download images from URLs: fetching an agent-supplied URL on the server would need a host allowlist against SSRF (requests to internal addresses). The agent downloads the image and uploads it.
 
 ## Options
 
@@ -104,11 +177,22 @@ The tool doesn't download images from URLs: fetching an agent-supplied URL on th
 | `collection`  | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).      |
 | `fields`      | `['alt']`                        | The text fields to fill, per locale if the field is localized: a name, or `{ name, required?, description? }`. `required: false` makes it optional. |
 | `mimeTypes`   | all five                         | The accepted formats, some of `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `image/avif`.                                                |
-| `maxBytes`    | `3 * 1024 * 1024`                | The largest accepted file, in bytes before base64.                                                                                                  |
-| `name`        | `'uploadMedia'`                  | The tool's name. It also names the API key checkbox and its column.                                                                                 |
-| `description` | generated from the other options | The tool's description for the agent.                                                                                                               |
+| `maxBytes`    | `3 * 1024 * 1024`                | The largest file `uploadMedia` takes, in bytes before base64.                                                                                       |
+| `name`        | `'uploadMedia'`                  | The base64 tool's name. It also names the API key checkbox and its column.                                                                          |
+| `description` | generated from the other options | The base64 tool's description for the agent.                                                                                                        |
+| `twoStep`     | on                               | The two-step upload's options (below), or `false` for only `uploadMedia`.                                                                           |
 
-With `localization`, list only localized fields: a field that isn't localized would be overwritten by each locale's update. For example, a `product-images` collection with an optional caption, and a second tool for it:
+`twoStep`:
+
+| Option         | Default                 | Description                                                                           |
+| -------------- | ----------------------- | ------------------------------------------------------------------------------------- |
+| `storage`      | `routeStorage()`        | Where the file goes between the two steps: `routeStorage()` or `vercelBlobStorage()`. |
+| `maxBytes`     | the storage's limit     | The largest file, in bytes. The storage's own limit caps it.                          |
+| `expiresIn`    | `600`                   | How long an upload URL is valid, in seconds.                                          |
+| `createName`   | `'createMediaUpload'`   | The first tool's name.                                                                |
+| `completeName` | `'completeMediaUpload'` | The second tool's name.                                                               |
+
+With `localization`, list only localized fields: a field that isn't localized would be overwritten by each locale's update. For example, a `product-images` collection with an optional caption, with its own tools:
 
 ```ts
 mcpPlugin(
@@ -125,6 +209,10 @@ mcpPlugin(
     {
       collection: 'product-images',
       name: 'uploadProductImage',
+      twoStep: {
+        createName: 'createProductImageUpload',
+        completeName: 'completeProductImageUpload',
+      },
       fields: [
         'alt',
         { name: 'caption', required: false, description: 'The caption under the image' },
@@ -135,13 +223,15 @@ mcpPlugin(
 );
 ```
 
-The key then needs "ProductImages: create" (the plugin's label for the collection) and the `uploadProductImage` checkbox.
+The key then needs "ProductImages: create" (the plugin's label for the collection) and the checkboxes of the new tools.
 
 ### Other exports
 
-- `decodeUpload({ data, filename, mimeType }, { mimeTypes, maxBytes })`: the file checks alone; returns a `file` for `payload.create`.
-- `UploadMediaError`: the error for invalid uploads and failed locale updates.
-- `supportedMimeTypes`, `defaultMaxBytes`, `mcpAccessSettingsContextKey` (where the key's access settings are kept in `req.context`).
+- `cleanupMediaUploads(payload)`: deletes expired, never completed uploads and their files.
+- `routeStorage({ maxBytes })`, the `UploadStorage` type, and `vercelBlobStorage(options)` from `@lhechenberger/payload-mcp-upload-media/vercel-blob`.
+- `decodeUpload({ data, filename, mimeType }, { mimeTypes, maxBytes })` and `checkImageContent(bytes, mimeType)`: the file checks alone.
+- `UploadMediaError`: the error for invalid uploads and failed writes.
+- `supportedMimeTypes`, `defaultMaxBytes`, `defaultRouteMaxBytes`, `mcpAccessSettingsContextKey` (where the key's access settings are kept in `req.context`).
 
 ## License
 
