@@ -11,7 +11,7 @@ Both check the file and create the document through Payload's access control and
 
 ## Installation
 
-Needs Payload and `@payloadcms/plugin-mcp` 3.88 or newer, [`sharp`](https://sharp.pixelplumbing.com) (which Payload apps with image uploads usually have already) and `zod` 3 (the version the MCP plugin uses). [`@vercel/blob`](https://vercel.com/docs/vercel-blob) 2.3+ is only needed for [uploads straight to Vercel Blob](#uploads-straight-to-vercel-blob).
+Needs Payload and `@payloadcms/plugin-mcp` 3.88 or newer, [`sharp`](https://sharp.pixelplumbing.com) (which Payload apps with image uploads usually have already) and `zod` 3 (the version the MCP plugin uses). [`@vercel/blob`](https://vercel.com/docs/vercel-blob) 2.4+ is only needed for [uploads straight to Vercel Blob](#uploads-straight-to-vercel-blob).
 
 ```sh
 npm install @lhechenberger/payload-mcp-upload-media
@@ -123,15 +123,14 @@ mcpPlugin(
 );
 ```
 
-`createMediaUpload` then returns a Blob client token (in the `authorization` header) that is bound to the upload's path, size, MIME type and expiry. `completeMediaUpload` downloads the staged file from the store, creates the document (so the collection's own storage adapter stores it as usual, e.g. `@payloadcms/storage-vercel-blob`) and deletes the staged file. Without a token (`BLOB_READ_WRITE_TOKEN` or the `token` option), e.g. locally, the default route takes over.
+`createMediaUpload` then returns a presigned `PUT` URL ([Vercel Signed URLs](https://vercel.com/docs/vercel-blob/vercel-signed-urls)) that is bound to the upload's path, maximum size, MIME type and expiry. The `curl` command stays the same: a plain `PUT` of the file. `completeMediaUpload` downloads the staged file from the store, creates the document (so the collection's own storage adapter stores it as usual, e.g. `@payloadcms/storage-vercel-blob`) and deletes the staged file. Without a token (`BLOB_READ_WRITE_TOKEN` or the `token` option), e.g. locally, the default route takes over.
 
-| Option       | Default                             | Description                                                               |
-| ------------ | ----------------------------------- | ------------------------------------------------------------------------- |
-| `token`      | `process.env.BLOB_READ_WRITE_TOKEN` | The store's read-write token.                                             |
-| `access`     | `'public'`                          | The store's access, as for `put`: `'public'` or `'private'`.              |
-| `prefix`     | `'mcp-uploads/'`                    | The folder of the staged files in the store.                              |
-| `maxBytes`   | 20 MB                               | The largest file. Payload's `upload.limits` and sharp also apply.         |
-| `apiVersion` | `'12'`                              | The Blob API version the upload request names (that of `@vercel/blob` 2). |
+| Option     | Default                             | Description                                                       |
+| ---------- | ----------------------------------- | ----------------------------------------------------------------- |
+| `token`    | `process.env.BLOB_READ_WRITE_TOKEN` | The store's read-write token.                                     |
+| `access`   | `'public'`                          | The store's access: `'public'` or `'private'`.                    |
+| `prefix`   | `'mcp-uploads/'`                    | The folder of the staged files in the store.                      |
+| `maxBytes` | 20 MB                               | The largest file. Payload's `upload.limits` and sharp also apply. |
 
 The staged files of a public store are public under an unguessable path until they are completed or cleaned up.
 

@@ -1,11 +1,17 @@
 import { describe, expect, mock, test } from 'bun:test';
 import * as blob from '@vercel/blob';
-import { getPayloadFromClientToken } from '@vercel/blob/client';
 
 const deleted: string[] = [];
 const stored = new Map<string, Buffer>();
+/** A stand-in for the Blob API's signed token: a delegation of the requested scope */
+const issueSignedToken = mock(async ({ token: _token, ...scope }: Record<string, unknown>) => ({
+  delegationToken: `${Buffer.from(JSON.stringify({ ...scope, storeId: 'store123' })).toString('base64url')}.store-hmac`,
+  clientSigningToken: 'signing-key',
+  validUntil: Number(scope.validUntil),
+}));
 await mock.module('@vercel/blob', () => ({
   ...blob,
+  issueSignedToken,
   get: async (pathname: string) => {
     const data = stored.get(pathname);
     if (!data) return null;
@@ -17,7 +23,7 @@ await mock.module('@vercel/blob', () => ({
 }));
 const { vercelBlobStorage } = await import('./vercel-blob');
 
-// A made-up read-write token in Vercel Blob's format
+// Made-up read-write token in Vercel Blob's format
 const token = 'vercel_blob_rw_store123_secret';
 const upload = {
   id: 'abc',
@@ -31,28 +37,28 @@ const upload = {
 const unused = {} as never;
 
 describe('vercelBlobStorage', () => {
-  test('issues a client token bound to the path, size, type and expiry', async () => {
+  test('presigns a PUT URL bound to the path, size, type and expiry', async () => {
     const storage = vercelBlobStorage({ token });
     const { target, state } = await storage.prepare({ upload, req: unused, routeUrl: '' });
 
-    expect(state).toEqual({ pathname: 'mcp-uploads/abc' });
-    expect(target.url).toBe('https://vercel.com/api/blob/?pathname=mcp-uploads%2Fabc');
-    expect(target.headers).toMatchObject({
-      'x-api-version': '12',
-      'x-vercel-blob-access': 'public',
-      'x-content-type': 'image/png',
-      'x-add-random-suffix': '0',
-    });
-
-    const clientToken = target.headers.authorization?.replace('Bearer ', '') ?? '';
-    expect(clientToken).toStartWith('vercel_blob_client_store123_');
-    expect(getPayloadFromClientToken(clientToken)).toMatchObject({
-      pathname: 'mcp-uploads/abc',
-      maximumSizeInBytes: 12_345,
-      allowedContentTypes: ['image/png'],
+    const constraints = {
+      pathname: 'mcp-uploads/abc.png',
       validUntil: upload.expiresAt,
-      addRandomSuffix: false,
-    });
+      allowedContentTypes: ['image/png'],
+      maximumSizeInBytes: 12_345,
+    };
+    expect(issueSignedToken).toHaveBeenCalledWith({ ...constraints, operations: ['put'], token });
+    expect(state).toEqual({ pathname: 'mcp-uploads/abc.png' });
+    expect(target.method).toBe('PUT');
+    expect(target.headers).toEqual({ 'content-type': 'image/png' });
+
+    // Signed by `presignUrl` with the issued token: the secret signing key isn't in the URL
+    const url = new URL(target.url);
+    expect(url.searchParams.get('pathname')).toBe('mcp-uploads/abc.png');
+    expect(url.searchParams.get('vercel-blob-delegation')).toStartWith(
+      Buffer.from('{"pathname":"mcp-uploads/abc.png"').toString('base64url').slice(0, 20),
+    );
+    expect(target.url).not.toContain('signing-key');
   });
 
   test('is unavailable without a token, so the route takes over', () => {
@@ -68,14 +74,14 @@ describe('vercelBlobStorage', () => {
 
   test('reads and deletes the staged file', async () => {
     const storage = vercelBlobStorage({ token });
-    const state = { pathname: 'mcp-uploads/abc' };
+    const state = { pathname: 'mcp-uploads/abc.png' };
     const args = { upload, state, payload: unused };
 
     expect(await storage.read(args)).toBeUndefined();
-    stored.set('mcp-uploads/abc', Buffer.from('file'));
+    stored.set('mcp-uploads/abc.png', Buffer.from('file'));
     expect(await storage.read(args)).toEqual(Buffer.from('file'));
 
     await storage.remove(args);
-    expect(deleted).toEqual(['mcp-uploads/abc']);
+    expect(deleted).toEqual(['mcp-uploads/abc.png']);
   });
 });
