@@ -1,0 +1,70 @@
+{
+  "name": "@lhechenberger/payload-mcp-upload-media",
+  "version": "0.0.0",
+  "description": "MCP tools for Payload's MCP plugin that upload images and other files, with localized texts such as alt texts, through the collection's normal upload path",
+  "keywords": [
+    "mcp",
+    "media",
+    "payload",
+    "payload-plugin",
+    "upload"
+  ],
+  "homepage": "https://github.com/LukasHechenberger/workbench/tree/main/packages/payload-mcp-upload-media#readme",
+  "bugs": {
+    "url": "https://github.com/LukasHechenberger/workbench/issues"
+  },
+  "license": "MIT",
+  "author": "Lukas Hechenberger",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LukasHechenberger/workbench.git",
+    "directory": "packages/payload-mcp-upload-media"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./vercel-blob": {
+      "types": "./dist/vercel-blob.d.ts",
+      "default": "./dist/vercel-blob.js"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bun run ../../scripts/build.ts",
+    "prepack": "bun run build",
+    "test": "bun test src"
+  },
+  "dependencies": {
+    "file-type": "^22.3.0"
+  },
+  "devDependencies": {
+    "@payloadcms/plugin-mcp": "3.90.2",
+    "@types/node": "^24.0.0",
+    "@vercel/blob": "2.9.0",
+    "payload": "3.90.2",
+    "sharp": "0.34.5",
+    "zod": "3.25.76"
+  },
+  "peerDependencies": {
+    "@payloadcms/plugin-mcp": "^3.88.0",
+    "@vercel/blob": "^2.4.0",
+    "payload": "^3.88.0",
+    "zod": "^3.25.50"
+  },
+  "peerDependenciesMeta": {
+    "@vercel/blob": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

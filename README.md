@@ -2,11 +2,12 @@
 
 Personal helper packages for CI, testing and tooling, published under the `@lhechenberger` npm scope. A Bun workspaces monorepo; every package is documented in its own README, which is what the npm page shows.
 
-| Package                                                                        | Description                                                       |
-| ------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| [`@lhechenberger/check-links`](packages/check-links)                           | Broken-link crawler for deployments that separates flaky failures |
-| [`@lhechenberger/payload-email-redirect`](packages/payload-email-redirect)     | Sends a Payload app's emails to one address outside production    |
-| [`@lhechenberger/payload-vercel-schedules`](packages/payload-vercel-schedules) | Runs Payload CMS jobs on time with Vercel Schedules and Queues    |
+| Package                                                                        | Description                                                          |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| [`@lhechenberger/check-links`](packages/check-links)                           | Broken-link crawler for deployments that separates flaky failures    |
+| [`@lhechenberger/payload-email-redirect`](packages/payload-email-redirect)     | Sends a Payload app's emails to one address outside production       |
+| [`@lhechenberger/payload-mcp-upload-media`](packages/payload-mcp-upload-media) | MCP tools that upload images and other files to a Payload collection |
+| [`@lhechenberger/payload-vercel-schedules`](packages/payload-vercel-schedules) | Runs Payload CMS jobs on time with Vercel Schedules and Queues       |
 
 ## Claude Code skills and agents
 
