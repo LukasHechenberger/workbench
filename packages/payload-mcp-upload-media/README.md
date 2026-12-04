@@ -31,8 +31,9 @@ export default buildConfig({
     mcpPlugin(
       withUploadMedia({
         collections: {
-          // `create` must be enabled, so API keys get the "Media: create" setting the tool checks
-          media: { enabled: { find: true, create: true, update: true } },
+          // `true` enables all operations, or pick them: `enabled: { find: true, create: true }`.
+          // `create` must be among them: the tool checks the key's "Media: create" setting.
+          media: { enabled: true },
         },
         // ...your other plugin options, including your own `mcp.tools` and `overrideAuth`
       }),
@@ -100,7 +101,7 @@ The tool doesn't download images from URLs: fetching an agent-supplied URL on th
 
 | Option        | Default                          | Description                                                                                                                                         |
 | ------------- | -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection`  | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option.                                                       |
+| `collection`  | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).      |
 | `fields`      | `['alt']`                        | The text fields to fill, per locale if the field is localized: a name, or `{ name, required?, description? }`. `required: false` makes it optional. |
 | `mimeTypes`   | all five                         | The accepted formats, some of `image/jpeg`, `image/png`, `image/webp`, `image/gif` and `image/avif`.                                                |
 | `maxBytes`    | `3 * 1024 * 1024`                | The largest accepted file, in bytes before base64.                                                                                                  |
