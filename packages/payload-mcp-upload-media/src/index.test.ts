@@ -7,6 +7,7 @@ import {
   base64,
   mcpRequest,
   mediaPluginOptions,
+  mp4,
   notLocalized,
   rejectionMessage,
   setup,
@@ -83,10 +84,10 @@ describe('withUploadMedia', () => {
     expect(() => withUploadMedia(mediaPluginOptions, { fields: ['data'] })).toThrow(
       'the field name "data" is taken',
     );
-    expect(() =>
-      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- an unsupported type on purpose
-      withUploadMedia(mediaPluginOptions, { mimeTypes: ['image/svg+xml' as never] }),
-    ).toThrow(/not image\/svg\+xml/);
+    expect(() => withUploadMedia(mediaPluginOptions, { mimeTypes: ['svg', '*/png'] })).toThrow(
+      'not "svg", "*/png"',
+    );
+    expect(() => withUploadMedia(mediaPluginOptions, { mimeTypes: [] })).toThrow('`mimeTypes`');
     expect(() => withUploadMedia(mediaPluginOptions, { maxBytes: 0 })).toThrow('`maxBytes`');
   });
 });
@@ -254,6 +255,33 @@ describe('uploadMedia', () => {
         alt: { en: 'Bike' },
       }),
     ).toBeDefined();
+  });
+
+  test('takes other files, with MIME type patterns', async () => {
+    const { tool, call } = setup({ mimeTypes: ['video/*'], fields: ['caption'] });
+
+    expect(tool.description).toStartWith('Upload a file to the "media" collection');
+    expect(tool.description).toContain('Takes video/* up to');
+    // A pattern can't be an enum: the MIME type is a string, checked by the handler
+    expect(z.object(tool.parameters).shape.mimeType).toBeInstanceOf(z.ZodString);
+    expect(
+      await call({
+        data: mp4.toString('base64'),
+        filename: 'clip.mp4',
+        mimeType: 'video/mp4',
+        caption: { en: 'A ride' },
+      }),
+    ).toBeDefined();
+    expect(
+      await rejectionMessage(
+        call({
+          data: mp4.toString('base64'),
+          filename: 'x',
+          mimeType: 'image/png',
+          caption: { en: 'x' },
+        }),
+      ),
+    ).toMatch('Unsupported MIME type "image/png"');
   });
 
   test('describes its limits by default', () => {

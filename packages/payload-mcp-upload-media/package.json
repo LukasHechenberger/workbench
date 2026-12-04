@@ -1,7 +1,7 @@
 {
   "name": "@lhechenberger/payload-mcp-upload-media",
   "version": "0.0.0",
-  "description": "An MCP tool for Payload's MCP plugin that uploads images, with localized alt texts, through the collection's normal upload path",
+  "description": "MCP tools for Payload's MCP plugin that upload images and other files, with localized texts such as alt texts, through the collection's normal upload path",
   "keywords": [
     "mcp",
     "media",
@@ -42,6 +42,9 @@
     "prepack": "bun run build",
     "test": "bun test src"
   },
+  "dependencies": {
+    "file-type": "^22.3.0"
+  },
   "devDependencies": {
     "@payloadcms/plugin-mcp": "3.90.2",
     "@types/node": "^24.0.0",
@@ -54,7 +57,6 @@
     "@payloadcms/plugin-mcp": "^3.88.0",
     "@vercel/blob": "^2.4.0",
     "payload": "^3.88.0",
-    "sharp": ">=0.33.0",
     "zod": "^3.25.50"
   },
   "peerDependenciesMeta": {
@@ -63,6 +65,6 @@
     }
   },
   "engines": {
-    "node": ">=20.9"
+    "node": ">=22"
   }
 }

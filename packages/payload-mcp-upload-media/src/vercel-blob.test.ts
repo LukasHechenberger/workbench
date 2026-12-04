@@ -61,6 +61,22 @@ describe('vercelBlobStorage', () => {
     expect(target.url).not.toContain('signing-key');
   });
 
+  test('names the staged file by its MIME type, else by its own extension', async () => {
+    const storage = vercelBlobStorage({ token });
+    const pathnameFor = async (filename: string, mimeType: string) =>
+      (
+        await storage.prepare({
+          upload: { ...upload, filename, mimeType },
+          req: unused,
+          routeUrl: '',
+        })
+      ).state.pathname;
+
+    expect(await pathnameFor('clip.MOV', 'video/mp4')).toBe('mcp-uploads/abc.mp4');
+    expect(await pathnameFor('track.FLAC', 'audio/flac')).toBe('mcp-uploads/abc.flac');
+    expect(await pathnameFor('notes', 'text/plain')).toBe('mcp-uploads/abc.bin');
+  });
+
   test('is unavailable without a token, so the route takes over', () => {
     const previous = process.env.BLOB_READ_WRITE_TOKEN;
     delete process.env.BLOB_READ_WRITE_TOKEN;

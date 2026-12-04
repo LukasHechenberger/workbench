@@ -8,8 +8,10 @@ export type UploadMediaResult = {
   url: string | null | undefined;
   filename: string | null | undefined;
   mimeType: string | null | undefined;
-  width: number | null | undefined;
-  height: number | null | undefined;
+  /** An image's width, as the collection stores it */
+  width?: number;
+  /** An image's height, as the collection stores it */
+  height?: number;
 };
 
 type UploadDoc = {
@@ -25,7 +27,7 @@ export const errorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 /**
- * Creates a document from an image file: the default locale's texts first, then one update per
+ * Creates a document from an uploaded file: the default locale's texts first, then one update per
  * other locale. Goes through Payload's access control as the API key's user, and through the
  * collection's upload path, so the collection's hooks, image sizes and storage adapter run.
  */
@@ -89,7 +91,8 @@ export async function createDocument({
     url: result.url,
     filename: result.filename,
     mimeType: result.mimeType,
-    width: result.width,
-    height: result.height,
+    // Payload stores the dimensions of images only
+    ...(typeof result.width === 'number' ? { width: result.width } : {}),
+    ...(typeof result.height === 'number' ? { height: result.height } : {}),
   };
 }

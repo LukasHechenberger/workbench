@@ -1,7 +1,13 @@
 import type { MCPPluginConfig } from '@payloadcms/plugin-mcp';
 import type { PayloadRequest, SanitizedConfig } from 'payload';
 import { z } from 'zod';
-import { defaultMaxBytes, megabytes, supportedMimeTypes, type SupportedMimeType } from './decode';
+import {
+  type ContentCheck,
+  defaultMaxBytes,
+  defaultMimeTypes,
+  isMimeType,
+  megabytes,
+} from './decode';
 import { routeStorage, type UploadStorage } from './storage';
 
 /** A custom tool of `@payloadcms/plugin-mcp` (an entry of its `mcp.tools` option) */
@@ -43,8 +49,16 @@ export type UploadMediaOptions = {
   collection?: string;
   /** The text fields to fill, per locale if the config is localized. Default: `['alt']` */
   fields?: UploadMediaField[];
-  /** The accepted image formats. Default: JPEG, PNG, WebP, GIF and AVIF */
-  mimeTypes?: SupportedMimeType[];
+  /**
+   * The accepted MIME types, or patterns such as `video/*` (`*\/*` for any). Default: JPEG, PNG,
+   * WebP, GIF and AVIF images. The collection's own `upload.mimeTypes` still applies.
+   */
+  mimeTypes?: string[];
+  /**
+   * An additional check of each file's content, after the built-in one (the format detected from
+   * its bytes must match the MIME type). Throw an `UploadMediaError` to refuse the file.
+   */
+  checkContent?: ContentCheck;
   /** The largest file `uploadMedia` takes as base64, in bytes (before base64). Default: 3 MB */
   maxBytes?: number;
   /** The base64 tool's name. Default: `'uploadMedia'` */
@@ -84,7 +98,10 @@ export type ResolvedTwoStepOptions = {
 export type ResolvedOptions = {
   collection: string;
   fields: ResolvedField[];
-  mimeTypes: readonly SupportedMimeType[];
+  mimeTypes: readonly string[];
+  /** What the tools upload, for their descriptions: `'image'` if only images are accepted */
+  kind: 'image' | 'file';
+  checkContent: ContentCheck | undefined;
   maxBytes: number;
   name: string;
   description: string;
@@ -126,11 +143,15 @@ function resolveTwoStep(options: TwoStepUploadOptions | false | undefined) {
 export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   const {
     collection = 'media',
-    mimeTypes = [...supportedMimeTypes],
+    mimeTypes = [...defaultMimeTypes],
+    checkContent,
     maxBytes = defaultMaxBytes,
     name = 'uploadMedia',
   } = options;
 
+  const kind = mimeTypes.every((mimeType) => mimeType.toLowerCase().startsWith('image/'))
+    ? 'image'
+    : 'file';
   const fields = (options.fields ?? ['alt']).map((field): ResolvedField => {
     const {
       name: fieldName,
@@ -141,7 +162,7 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
       name: fieldName,
       required,
       description:
-        description ?? (fieldName === 'alt' ? "The image's alt text" : `The "${fieldName}" text`),
+        description ?? (fieldName === 'alt' ? `The ${kind}'s alt text` : `The "${fieldName}" text`),
     };
   });
 
@@ -153,13 +174,11 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   if (new Set(fields.map((field) => field.name)).size !== fields.length) {
     throw new Error('uploadMedia: `fields` lists a field twice.');
   }
-  const unsupported = mimeTypes.filter(
-    (mimeType) => !(supportedMimeTypes as readonly string[]).includes(mimeType),
-  );
-  if (unsupported.length > 0 || mimeTypes.length === 0) {
+  const invalid = mimeTypes.filter((mimeType) => !isMimeType(mimeType, { wildcards: true }));
+  if (invalid.length > 0 || mimeTypes.length === 0) {
     throw new Error(
-      `uploadMedia: \`mimeTypes\` must be some of ${supportedMimeTypes.join(', ')}` +
-        (unsupported.length > 0 ? `, not ${unsupported.join(', ')}.` : '.'),
+      'uploadMedia: `mimeTypes` must list MIME types such as "image/png" or patterns such as ' +
+        `"video/*"${invalid.length > 0 ? `, not ${invalid.map((value) => `"${value}"`).join(', ')}` : ''}.`,
     );
   }
   if (!isPositive(maxBytes)) {
@@ -170,7 +189,7 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   const fieldNames = fields.map((field) => `\`${field.name}\``).join(', ');
   const description =
     options.description ??
-    `Upload an image to the "${collection}" collection, with its ${fieldNames} per locale. ` +
+    `Upload ${kind === 'image' ? 'an image' : 'a file'} to the "${collection}" collection, with its ${fieldNames} per locale. ` +
       `Returns the new document's id, to reference it in other documents, and its URL. Takes ` +
       `${mimeTypes.join(', ')} up to ${megabytes(maxBytes)}, as base64` +
       (twoStep
@@ -180,7 +199,17 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
         : '.') +
       ` Only for API keys with "${collectionSettingsLabel(collection)}: create".`;
 
-  return { collection, fields, mimeTypes, maxBytes, name, description, twoStep };
+  return {
+    collection,
+    fields,
+    mimeTypes,
+    kind,
+    checkContent,
+    maxBytes,
+    name,
+    description,
+    twoStep,
+  };
 }
 
 const text = (description: string) => z.string().trim().min(1).describe(description);
@@ -224,11 +253,19 @@ export function textParameters(options: ResolvedOptions, localization: Localizat
   return shape;
 }
 
-/** The `mimeType` parameter */
+/** The `mimeType` parameter: a choice of the accepted ones, or a string if they are patterns */
 export function mimeTypeParameter(options: ResolvedOptions) {
   const [first, ...rest] = options.mimeTypes;
   if (!first) throw new Error('uploadMedia: `mimeTypes` is empty.');
 
+  if (options.mimeTypes.some((mimeType) => mimeType.includes('*'))) {
+    return z
+      .string()
+      .min(1)
+      .describe(
+        `The file's MIME type, e.g. "video/mp4". Accepted: ${options.mimeTypes.join(', ')}`,
+      );
+  }
   return z.enum([first, ...rest]).describe("The file's MIME type");
 }
 

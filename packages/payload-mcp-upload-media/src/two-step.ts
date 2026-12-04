@@ -1,7 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import { getAccessResults, type Payload, type PayloadRequest } from 'payload';
 import { z } from 'zod';
-import { checkFilename, checkImageContent, megabytes, UploadMediaError } from './decode';
+import {
+  checkContent,
+  checkFilename,
+  checkMimeType,
+  megabytes,
+  shrinkHint,
+  UploadMediaError,
+} from './decode';
 import { createDocument, errorMessage } from './document';
 import {
   accessSettings,
@@ -28,14 +35,26 @@ export const setApiKeysCollectionSlug = (slug: string) => {
   apiKeysCollectionSlug = slug;
 };
 
-/** Every storage in use, by name, to clean up its abandoned uploads */
-const storages = new Map<string, UploadStorage>([[routeStorageName, routeStorage()]]);
+/** The default route, which takes over when a configured storage isn't available */
+const fallbackStorage = routeStorage();
+
+/**
+ * The configured storage of every `withUploadMedia`, by the name of its completion tool, which each
+ * upload record keeps: two configurations may use the same kind of storage with other options.
+ */
+const storagesByTool = new Map<string, UploadStorage>();
+
+/** The storage that keeps an upload's file */
+function storageOf(record: UploadRecord) {
+  const storage = storagesByTool.get(record.tools.complete);
+  if (storage?.name === record.storage) return storage;
+  return record.storage === routeStorageName ? fallbackStorage : undefined;
+}
 
 /** The storage to use now: the configured one, or the default route if it isn't available */
 function currentStorage(twoStep: ResolvedTwoStepOptions) {
   const { storage } = twoStep;
-  if (storage.available?.() === false) return storages.get(routeStorageName) ?? routeStorage();
-  return storage;
+  return storage.available?.() === false ? fallbackStorage : storage;
 }
 
 /** The largest file the two-step upload takes now */
@@ -75,7 +94,7 @@ export const curlCommand = (target: UploadTarget, path = '<path-to-file>') =>
 
 /** Deletes an upload's file and record */
 async function discard(payload: Payload, record: UploadRecord) {
-  const storage = storages.get(record.storage);
+  const storage = storageOf(record);
   await storage?.remove({ upload: record, state: record.state, payload });
   await deleteRecord(payload, record.id);
 }
@@ -109,7 +128,7 @@ async function checkUserMayCreate(req: PayloadRequest, collection: string) {
 export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTwoStepOptions) {
   const { collection, mimeTypes } = options;
   const { createName, completeName } = twoStep;
-  storages.set(twoStep.storage.name, twoStep.storage);
+  storagesByTool.set(completeName, twoStep.storage);
 
   const fieldNames = options.fields.map((field) => `\`${field.name}\``).join(', ');
   const maxBytes = currentMaxBytes(twoStep);
@@ -119,7 +138,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
     {
       name: createName,
       description:
-        `Step 1 of 2 to upload an image file to the "${collection}" collection, without sending ` +
+        `Step 1 of 2 to upload ${options.kind === 'image' ? 'an image' : 'a'} file to the "${collection}" collection, without sending ` +
         `its content through a tool call. Give the file's name, MIME type and exact size in bytes, ` +
         `and its ${fieldNames} per locale. Returns an upload URL that is valid for ${minutes} ` +
         `minutes and works once, and a \`curl\` command: run it with the file's path to upload the ` +
@@ -135,6 +154,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         const mimeType = String(parsed.mimeType);
         const size = Number(parsed.size);
 
+        checkMimeType(mimeType, mimeTypes);
         checkApiKeyMayCreate(req, collection);
         await checkUserMayCreate(req, collection);
         const filename = checkFilename(String(parsed.filename));
@@ -143,7 +163,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         if (size > limit) {
           throw new UploadMediaError(
             `The file is ${megabytes(size)}, but at most ${megabytes(limit)} can be uploaded. ` +
-              'Shrink it first, e.g. scale it down or save it as WebP or JPEG at a lower quality.',
+              shrinkHint(mimeType),
           );
         }
 
@@ -200,7 +220,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
       description:
         `Step 2 of 2 of an upload to the "${collection}" collection: after the file has been ` +
         `uploaded with the \`curl\` command from ${createName}, checks it and creates the document. ` +
-        `Returns the new document's id, to reference it in other documents, its URL, width and height.`,
+        `Returns the new document's id, to reference it in other documents, its URL, and for an image its width and height.`,
       handler: async (args: Record<string, unknown>, req: PayloadRequest) => {
         const { payload } = req;
         const { uploadId } = z.object({ uploadId: z.string().min(1) }).parse(args);
@@ -212,7 +232,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
               `created with another API key. Start a new one with ${createName}.`,
           );
         }
-        const storage = storages.get(record.storage);
+        const storage = storageOf(record);
         if (!storage) {
           throw new UploadMediaError(`The upload's storage "${record.storage}" isn't configured.`);
         }
@@ -241,7 +261,10 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
                 `Start a new upload with ${createName} and the file's exact size.`,
             );
           }
-          await checkImageContent(bytes, record.mimeType);
+          await checkContent(
+            { data: bytes, filename: record.filename, mimeType: record.mimeType },
+            options.checkContent,
+          );
           checkApiKeyMayCreate(req, collection);
 
           return jsonResult(

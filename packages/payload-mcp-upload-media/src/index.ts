@@ -5,13 +5,15 @@ import { createTwoStepTools, setApiKeysCollectionSlug, uploadRoutePath } from '.
 import { createUploadMediaTool } from './upload-media';
 
 export {
-  checkImageContent,
+  checkFileContent,
+  type ContentCheck,
   decodeUpload,
   type DecodedUpload,
   type DecodeUploadOptions,
   defaultMaxBytes,
-  supportedMimeTypes,
-  type SupportedMimeType,
+  defaultMimeTypes,
+  matchesMimeType,
+  type UploadedFile,
   UploadMediaError,
 } from './decode';
 export type { UploadMediaResult } from './document';

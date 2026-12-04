@@ -15,6 +15,14 @@ export const image = (format: 'png' | 'jpeg' | 'webp' | 'avif', size = 4) =>
 export const base64 = async (format: 'png' | 'jpeg' | 'webp' | 'avif') =>
   (await image(format)).toString('base64');
 
+/** The start of an MP4 file: enough for its format to be detected */
+export const mp4 = Buffer.concat([
+  Buffer.from([0, 0, 0, 0x18]),
+  Buffer.from('ftypmp42'),
+  Buffer.from([0, 0, 0, 0]),
+  Buffer.from('mp42isom'),
+]);
+
 /** The message of the error a promise rejects with, `undefined` if it resolves */
 export const rejectionMessage = (promise: Promise<unknown>) =>
   promise.then(

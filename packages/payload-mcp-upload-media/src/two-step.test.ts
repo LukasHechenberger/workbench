@@ -1,13 +1,14 @@
 import { beforeEach, describe, expect, mock, test } from 'bun:test';
 import type { CollectionConfig, PayloadRequest } from 'payload';
 import * as payloadModule from 'payload';
-import { cleanupMediaUploads, type UploadStorage, withUploadMedia } from '.';
+import { cleanupMediaUploads, UploadMediaError, type UploadStorage, withUploadMedia } from '.';
 import {
   image,
   mcpRequest,
   type McpRequest,
   mediaPluginOptions,
   memoryKv,
+  mp4,
   rejectionMessage,
   setup,
 } from './test-utilities';
@@ -17,7 +18,12 @@ let userMayCreate = true;
 await mock.module('payload', () => ({
   ...payloadModule,
   getAccessResults: async () => ({
-    collections: { media: userMayCreate ? { create: true, fields: {} } : { fields: {} } },
+    collections: Object.fromEntries(
+      ['media', 'photos'].map((slug) => [
+        slug,
+        userMayCreate ? { create: true, fields: {} } : { fields: {} },
+      ]),
+    ),
   }),
 }));
 beforeEach(() => {
@@ -35,15 +41,36 @@ type Created = {
   expiresAt: string;
 };
 
-/** Starts an upload of the file with `createMediaUpload` */
+/** A storage that keeps the files in memory, all named `memory` */
+function memoryStorage() {
+  const staged = new Map<string, Buffer>();
+  const removed: string[] = [];
+  const storage: UploadStorage = {
+    name: 'memory',
+    maxBytes: 50 * 1024 * 1024,
+    prepare: async ({ upload }) => ({
+      target: { url: `https://storage.example.com/${upload.id}`, method: 'PUT', headers: {} },
+      state: {},
+    }),
+    read: async ({ upload }) => staged.get(upload.id),
+    remove: async ({ upload }) => {
+      removed.push(upload.id);
+      staged.delete(upload.id);
+    },
+  };
+  return { storage, staged, removed };
+}
+
+/** Starts an upload of the file with `createMediaUpload` (or another create tool) */
 async function createUpload(
   tools: ReturnType<typeof setup>,
   file: Buffer,
   request: McpRequest,
   extra: Record<string, unknown> = {},
+  tool = 'createMediaUpload',
 ) {
   const { result } = await tools.callTool(
-    'createMediaUpload',
+    tool,
     {
       filename: 'screenshot.png',
       mimeType: 'image/png',
@@ -205,7 +232,7 @@ describe('the two-step upload', () => {
     const tools = setup({ twoStep: { maxBytes: 1000 } });
 
     expect(await rejectionMessage(createUpload(tools, Buffer.alloc(1001), mcpRequest()))).toMatch(
-      /The file is 0\.0 MB, but at most 0\.0 MB can be uploaded\. Shrink it/,
+      /The file is 0\.0 MB, but at most 0\.0 MB can be uploaded\. Shrink the file first/,
     );
     // The route's own limit (Vercel's request body limit) caps the option
     expect(
@@ -234,11 +261,90 @@ describe('the two-step upload', () => {
     const page = await createUpload(tools, html, request);
     await put(request, page.uploadUrl, html);
     expect(await rejectionMessage(complete(tools, page.uploadId, request))).toMatch(
-      /isn't a readable image/,
+      "The file's content isn't image/png: its format wasn't recognized.",
     );
 
     expect(request.create).not.toHaveBeenCalled();
     expect(kvKeys(request)).toEqual([]);
+  });
+
+  test('takes MIME type patterns, and runs `checkContent` on the uploaded file', async () => {
+    const checkContent = mock(({ data }: { data: Buffer }) => {
+      if (data.byteLength > 24) throw new UploadMediaError('Only short clips.');
+    });
+    const tools = setup({ mimeTypes: ['video/*'], checkContent });
+    const request = mcpRequest();
+
+    expect(await rejectionMessage(createUpload(tools, mp4, request))).toMatch(
+      'Unsupported MIME type "image/png". Upload one of: video/*.',
+    );
+
+    const clip = await createUpload(tools, mp4, request, {
+      filename: 'clip.mp4',
+      mimeType: 'video/mp4',
+    });
+    await put(request, clip.uploadUrl, mp4);
+    expect(await complete(tools, clip.uploadId, request)).toBeDefined();
+    expect(checkContent).toHaveBeenCalledWith({
+      data: mp4,
+      filename: 'clip.mp4',
+      mimeType: 'video/mp4',
+    });
+
+    const long = Buffer.concat([mp4, Buffer.alloc(8)]);
+    const refused = await createUpload(tools, long, request, { mimeType: 'video/mp4' });
+    await put(request, refused.uploadUrl, long);
+    expect(await rejectionMessage(complete(tools, refused.uploadId, request))).toBe(
+      'Only short clips.',
+    );
+    expect(request.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps the storages of two collections apart, even of the same kind', async () => {
+    const media = memoryStorage();
+    const photos = memoryStorage();
+    const tools = setup(
+      { twoStep: { storage: media.storage } },
+      withUploadMedia(
+        { collections: { media: { enabled: true }, photos: { enabled: true } } },
+        {
+          collection: 'photos',
+          name: 'uploadPhoto',
+          twoStep: {
+            storage: photos.storage,
+            createName: 'createPhotoUpload',
+            completeName: 'completePhotoUpload',
+          },
+        },
+      ),
+    );
+    const request = mcpRequest({
+      settings: { id: 'key-1', media: { create: true }, photos: { create: true } },
+    });
+    const file = await image('png');
+
+    const photo = await createUpload(tools, file, request, {}, 'createPhotoUpload');
+    photos.staged.set(photo.uploadId, file);
+    const { result } = await tools.callTool(
+      'completePhotoUpload',
+      { uploadId: photo.uploadId },
+      request,
+    );
+    expect(result).toMatchObject({ id: 7 });
+    expect(request.create).toHaveBeenCalledWith(expect.objectContaining({ collection: 'photos' }));
+    expect(photos.removed).toEqual([photo.uploadId]);
+    expect(media.removed).toEqual([]);
+
+    // A media upload can't be completed with the photos tool
+    const medium = await createUpload(tools, file, request);
+    media.staged.set(medium.uploadId, file);
+    expect(
+      await rejectionMessage(
+        tools.callTool('completePhotoUpload', { uploadId: medium.uploadId }, request),
+      ),
+    ).toMatch('Unknown upload');
+    expect(await complete(tools, medium.uploadId, request)).toBeDefined();
+    expect(media.removed).toEqual([medium.uploadId]);
   });
 
   test('waits for the file when completed too early', async () => {

@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { del, get, issueSignedToken, presignUrl } from '@vercel/blob';
 import type { UploadStorage } from './storage';
 
@@ -9,18 +10,37 @@ export type VercelBlobStorageOptions = {
   access?: 'public' | 'private';
   /** The folder of the staged files in the store. Default: `'mcp-uploads/'` */
   prefix?: string;
-  /** The largest file, in bytes. Default: 20 MB */
+  /**
+   * The largest file, in bytes. Default: 20 MB. `completeMediaUpload` holds the whole file in the
+   * function's memory while it creates the document, so keep it well below the function's memory.
+   */
   maxBytes?: number;
 };
 
-/** The file extension of each accepted MIME type: Blob takes the content type from the path */
+/** The file extension of common MIME types: Blob takes the content type from the path */
 const extensions: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
   'image/webp': 'webp',
   'image/gif': 'gif',
   'image/avif': 'avif',
+  'image/svg+xml': 'svg',
+  'video/mp4': 'mp4',
+  'video/webm': 'webm',
+  'video/quicktime': 'mov',
+  'audio/mpeg': 'mp3',
+  'audio/wav': 'wav',
+  'audio/ogg': 'ogg',
+  'application/pdf': 'pdf',
 };
+
+/** The staged file's extension: by its MIME type, else its name's, else `bin` */
+function extensionOf(upload: { filename: string; mimeType: string }) {
+  const known = extensions[upload.mimeType.toLowerCase()];
+  if (known) return known;
+  const fromName = path.extname(upload.filename).slice(1).toLowerCase();
+  return /^[\da-z]{1,10}$/.test(fromName) ? fromName : 'bin';
+}
 
 const pathnameOf = (state: Record<string, unknown>) =>
   typeof state.pathname === 'string' ? state.pathname : undefined;
@@ -48,7 +68,7 @@ export function vercelBlobStorage(options: VercelBlobStorageOptions = {}) {
     maxBytes,
     available: () => Boolean(token()),
     prepare: async ({ upload }) => {
-      const pathname = `${prefix}${upload.id}.${extensions[upload.mimeType] ?? 'bin'}`;
+      const pathname = `${prefix}${upload.id}.${extensionOf(upload)}`;
       const constraints = {
         pathname,
         validUntil: upload.expiresAt,
