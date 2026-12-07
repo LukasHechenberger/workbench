@@ -11,7 +11,7 @@ Both check the file and create the document through Payload's access control and
 
 ## Installation
 
-Needs Node.js 22+, Payload and `@payloadcms/plugin-mcp` 3.88 or newer, and `zod` 3 (the version the MCP plugin uses). [`@vercel/blob`](https://vercel.com/docs/vercel-blob) 2.4+ is only needed for [uploads straight to Vercel Blob](#uploads-straight-to-vercel-blob).
+Needs Payload and `@payloadcms/plugin-mcp` 3.88 or newer, and `zod` 3 (the version the MCP plugin uses). [`@vercel/blob`](https://vercel.com/docs/vercel-blob) 2.4+ is only needed for [uploads straight to Vercel Blob](#uploads-straight-to-vercel-blob).
 
 ```sh
 npm install @lhechenberger/payload-mcp-upload-media
@@ -93,14 +93,16 @@ An agent writes every tool argument itself, token by token. A screenshot of 1 MB
    ```
 
 2. **The agent runs the `curl` command** with the file's path. The bytes go from disk to the server, not through the model.
-3. **`completeMediaUpload`** takes the `uploadId`. It checks that the upload belongs to the same API key and hasn't expired, that the file's size matches, and that its content is of the announced type (detected from its bytes, not the claimed MIME type). Then it creates the document through the collection's normal upload path, sets the alt text per locale and returns `{ id, url, filename, mimeType }`, plus `width` and `height` for an image. The staged file is deleted afterwards, also when the file is refused.
+3. **`completeMediaUpload`** takes the `uploadId`. It checks that the upload belongs to the same API key and was uploaded before its URL expired, that the file's size matches, and that its content is of the announced type (detected from its bytes, not the claimed MIME type). Then it creates the document through the collection's normal upload path, sets the alt text per locale and returns `{ id, url, filename, mimeType }`, plus `width` and `height` for an image. The staged file is deleted afterwards, also when the file is refused.
 
 Security:
 
 - The upload URL works **once** and expires after **10 minutes** (`expiresIn`). It is bound to the upload's API key, file name, size and MIME type. Its token is random, and only its hash is stored.
+- A file uploaded before the URL expired can still be completed for an **hour** afterwards, e.g. after a slow upload of a big file.
+- A second `completeMediaUpload` of the same upload while the first still runs (e.g. a client's retry) is refused. Payload's KV store has no atomic compare-and-set, so two calls at the very same moment could still both get through; the same applies to two `PUT` requests with one route token.
 - `completeMediaUpload` only completes uploads that the same API key created.
 - Files whose bytes aren't of the announced type (an HTML file, or a JPEG claimed as `image/png`) are refused and deleted.
-- Abandoned uploads (never completed before they expired) are deleted, with their files, whenever a new upload starts. To clean up sooner, call `cleanupMediaUploads(payload)` from a scheduled job.
+- Abandoned uploads (never completed) are deleted, with their files, an hour after their URL expired, whenever a new upload starts. To clean up sooner, call `cleanupMediaUploads(payload)` from a scheduled job.
 
 If the Payload app is behind Vercel's Deployment Protection (e.g. preview deployments), the `curl` request needs the same bypass the MCP client uses, e.g. `-H 'x-vercel-protection-bypass: <secret>'`.
 
@@ -123,7 +125,7 @@ mcpPlugin(
 );
 ```
 
-`createMediaUpload` then returns a presigned `PUT` URL ([Vercel Signed URLs](https://vercel.com/docs/vercel-blob/vercel-signed-urls)) that is bound to the upload's path, maximum size, MIME type and expiry. The `curl` command stays the same: a plain `PUT` of the file. `completeMediaUpload` downloads the staged file from the store, creates the document (so the collection's own storage adapter stores it as usual, e.g. `@payloadcms/storage-vercel-blob`) and deletes the staged file. Without a token (`BLOB_READ_WRITE_TOKEN` or the `token` option), e.g. locally, the default route takes over.
+`createMediaUpload` then returns a presigned `PUT` URL ([Vercel Signed URLs](https://vercel.com/docs/vercel-blob/vercel-signed-urls)) that is bound to the upload's path, size and expiry. It doesn't restrict the content type: Blob would compare it with the type it derives from the path's extension, which can differ from the claimed one (e.g. `image/jpg`), and `completeMediaUpload` checks the content from its bytes anyway. The `curl` command stays the same: a plain `PUT` of the file. `completeMediaUpload` downloads the staged file from the store, creates the document (so the collection's own storage adapter stores it as usual, e.g. `@payloadcms/storage-vercel-blob`) and deletes the staged file. Without a token (`BLOB_READ_WRITE_TOKEN` or the `token` option), e.g. locally, the default route takes over.
 
 | Option     | Default                             | Description                                               |
 | ---------- | ----------------------------------- | --------------------------------------------------------- |
@@ -157,7 +159,8 @@ By default, it takes files up to **3 MB**: the tool call is a JSON body with the
 
 ## What all tools do
 
-- **Check the file.** [`file-type`](https://github.com/sindresorhus/file-type) detects the real format from the first bytes, so the content must match `mimeType`: an SVG or HTML file sent as `image/png` is refused. Common other names of a format count as the same (`image/jpg` for `image/jpeg`, `audio/x-wav` for `audio/wav`, …). Formats without a signature to detect (SVG, CSV, plain text) are taken only if the bytes aren't a format that can be detected. Then your own `checkContent` runs, if any.
+- **Check the file.** [`file-type`](https://github.com/sindresorhus/file-type) detects the real format from the first bytes, so the content must match `mimeType`: an SVG or HTML file sent as `image/png` is refused. Common other names of a format count as the same (`image/jpg` for `image/jpeg`, `audio/x-wav` for `audio/wav`, …). Formats without a signature to detect (SVG, CSV, plain text) are taken only if the bytes aren't a format that can be detected. The file is stored under the standard name of its type. Then your own `checkContent` runs, if any.
+- **Keep scripts out.** Formats that can run scripts when a browser opens them (SVG, HTML, XHTML, XML, JavaScript) are accepted only when `mimeTypes` lists them: patterns such as `image/*` or `*/*` don't match them. Served from the app's own domain, such a file could run scripts in an admin's session (stored XSS). List `image/svg+xml` only if the uploads are trusted or the files are served from another domain.
 - **Check the API key.** Its "\<Collection\>: create" setting must be on.
 - **Create the document in the default locale**, as the API key's user (`overrideAccess: false`), then **update it once per other locale** that has a text. Those updates are made without `req`: cloud storage plugins keep the uploaded file in `req.context`, so an update on the same request would upload the file again under a new name (seen with Vercel Blob).
 - **If a locale update fails**, the error names the created document's id, so the agent fixes that locale with an update instead of uploading the file again.
@@ -173,16 +176,16 @@ The tools don't download files from URLs: fetching an agent-supplied URL on the 
 
 `withUploadMedia(pluginOptions, options)`:
 
-| Option         | Default                          | Description                                                                                                                                          |
-| -------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection`   | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).       |
-| `fields`       | `['alt']`                        | The text fields to fill, per locale if the field is localized: a name, or `{ name, required?, description? }`. `required: false` makes it optional.  |
-| `mimeTypes`    | five image formats               | The accepted MIME types, or patterns such as `video/*` (`*/*` for any). Default: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`. |
-| `checkContent` | none                             | `({ data, filename, mimeType }) => void`, an additional check of each file after the built-in one. Throw an `UploadMediaError` to refuse the file.   |
-| `maxBytes`     | `3 * 1024 * 1024`                | The largest file `uploadMedia` takes, in bytes before base64.                                                                                        |
-| `name`         | `'uploadMedia'`                  | The base64 tool's name. It also names the API key checkbox and its column.                                                                           |
-| `description`  | generated from the other options | The base64 tool's description for the agent.                                                                                                         |
-| `twoStep`      | on                               | The two-step upload's options (below), or `false` for only `uploadMedia`.                                                                            |
+| Option         | Default                          | Description                                                                                                                                                                                                          |
+| -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection`   | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).                                                                       |
+| `fields`       | `['alt']`                        | The text fields to fill, per locale if the field is localized: a name, or `{ name, required?, description? }`. `required: false` makes it optional.                                                                  |
+| `mimeTypes`    | five image formats               | The accepted MIME types, or patterns such as `video/*` (`*/*` for any). Patterns don't match formats that can run scripts, such as SVG. Default: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`. |
+| `checkContent` | none                             | `({ data, filename, mimeType }) => void`, an additional check of each file after the built-in one. Throw an `UploadMediaError` to refuse the file.                                                                   |
+| `maxBytes`     | `3 * 1024 * 1024`                | The largest file `uploadMedia` takes, in bytes before base64.                                                                                                                                                        |
+| `name`         | `'uploadMedia'`                  | The base64 tool's name. It also names the API key checkbox and its column.                                                                                                                                           |
+| `description`  | generated from the other options | The base64 tool's description for the agent.                                                                                                                                                                         |
+| `twoStep`      | on                               | The two-step upload's options (below), or `false` for only `uploadMedia`.                                                                                                                                            |
 
 `twoStep`:
 
@@ -255,7 +258,7 @@ withUploadMedia(mcpOptions, {
 - `routeStorage({ maxBytes })`, the `UploadStorage` type, and `vercelBlobStorage(options)` from `@lhechenberger/payload-mcp-upload-media/vercel-blob`.
 - `decodeUpload({ data, filename, mimeType }, { mimeTypes, maxBytes, checkContent })`, `checkFileContent(bytes, mimeType)` and `matchesMimeType(mimeType, accepted)`: the file checks alone.
 - `UploadMediaError`: the error for invalid uploads and failed writes.
-- `defaultMimeTypes`, `defaultMaxBytes`, `defaultRouteMaxBytes`, `mcpAccessSettingsContextKey` (where the key's access settings are kept in `req.context`).
+- `defaultMimeTypes`, `scriptableMimeTypes` (the formats patterns don't match), `defaultMaxBytes`, `defaultRouteMaxBytes`, `mcpAccessSettingsContextKey` (where the key's access settings are kept in `req.context`).
 
 ## License
 

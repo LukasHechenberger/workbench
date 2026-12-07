@@ -147,10 +147,28 @@ describe('other formats', () => {
     );
   });
 
-  test('takes other names of a format, e.g. image/jpg', async () => {
+  test('takes other names of a format, e.g. image/jpg, and keeps the standard one', async () => {
     expect(
       await decodeUpload(upload(await image('jpeg'), 'image/jpg'), { mimeTypes: ['image/*'] }),
-    ).toMatchObject({ mimetype: 'image/jpg' });
+    ).toMatchObject({ mimetype: 'image/jpeg' });
+  });
+
+  test('takes formats that can run scripts only when listed, not through patterns', async () => {
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>');
+    const html = Buffer.from('<html><script>alert(1)</script></html>');
+
+    for (const mimeTypes of [['image/*'], ['*/*']]) {
+      expect(
+        // oxlint-disable-next-line no-await-in-loop -- two cases, one after the other
+        await rejectionMessage(decodeUpload(upload(svg, 'image/svg+xml'), { mimeTypes })),
+      ).toMatch('Unsupported MIME type "image/svg+xml"');
+    }
+    expect(
+      await rejectionMessage(decodeUpload(upload(html, 'text/html'), { mimeTypes: ['*/*'] })),
+    ).toMatch('Unsupported MIME type "text/html"');
+    expect(
+      await decodeUpload(upload(svg, 'image/svg+xml'), { mimeTypes: ['image/*', 'image/svg+xml'] }),
+    ).toMatchObject({ mimetype: 'image/svg+xml' });
   });
 
   test('takes formats without a detectable signature only if the bytes are no other format', async () => {

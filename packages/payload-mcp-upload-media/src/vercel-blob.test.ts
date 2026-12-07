@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from 'bun:test';
 import * as blob from '@vercel/blob';
 
 const deleted: string[] = [];
+let getFails = false;
 const stored = new Map<string, Buffer>();
 /** A stand-in for the Blob API's signed token: a delegation of the requested scope */
 const issueSignedToken = mock(async ({ token: _token, ...scope }: Record<string, unknown>) => ({
@@ -13,6 +14,7 @@ await mock.module('@vercel/blob', () => ({
   ...blob,
   issueSignedToken,
   get: async (pathname: string) => {
+    if (getFails) throw new Error('Blob store suspended');
     const data = stored.get(pathname);
     if (!data) return null;
     return { statusCode: 200, stream: new Response(data).body, blob: { size: data.byteLength } };
@@ -22,6 +24,7 @@ await mock.module('@vercel/blob', () => ({
   },
 }));
 const { vercelBlobStorage } = await import('./vercel-blob');
+const { rejectionMessage } = await import('./test-utilities');
 
 // Made-up read-write token in Vercel Blob's format
 const token = 'vercel_blob_rw_store123_secret';
@@ -37,14 +40,13 @@ const upload = {
 const unused = {} as never;
 
 describe('vercelBlobStorage', () => {
-  test('presigns a PUT URL bound to the path, size, type and expiry', async () => {
+  test('presigns a PUT URL bound to the path, size and expiry', async () => {
     const storage = vercelBlobStorage({ token });
     const { target, state } = await storage.prepare({ upload, req: unused, routeUrl: '' });
 
     const constraints = {
       pathname: 'mcp-uploads/abc.png',
       validUntil: upload.expiresAt,
-      allowedContentTypes: ['image/png'],
       maximumSizeInBytes: 12_345,
     };
     expect(issueSignedToken).toHaveBeenCalledWith({ ...constraints, operations: ['put'], token });
@@ -74,7 +76,10 @@ describe('vercelBlobStorage', () => {
 
     expect(await pathnameFor('clip.MOV', 'video/mp4')).toBe('mcp-uploads/abc.mp4');
     expect(await pathnameFor('track.FLAC', 'audio/flac')).toBe('mcp-uploads/abc.flac');
-    expect(await pathnameFor('notes', 'text/plain')).toBe('mcp-uploads/abc.bin');
+    expect(await pathnameFor('photo.jpeg', 'image/jpg')).toBe('mcp-uploads/abc.jpg');
+    expect(await pathnameFor('notes', 'text/plain')).toBe('mcp-uploads/abc.txt');
+    expect(await pathnameFor('model.STL', 'model/stl')).toBe('mcp-uploads/abc.stl');
+    expect(await pathnameFor('blob', 'application/x-thing')).toBe('mcp-uploads/abc.bin');
   });
 
   test('is unavailable without a token, so the route takes over', () => {
@@ -85,6 +90,20 @@ describe('vercelBlobStorage', () => {
       expect(vercelBlobStorage({ token }).available()).toBe(true);
     } finally {
       if (previous !== undefined) process.env.BLOB_READ_WRITE_TOKEN = previous;
+    }
+  });
+
+  test('reports read errors other than a missing file', async () => {
+    const storage = vercelBlobStorage({ token });
+    getFails = true;
+    try {
+      expect(
+        await rejectionMessage(
+          storage.read({ upload, state: { pathname: 'mcp-uploads/abc.png' }, payload: unused }),
+        ),
+      ).toMatch('Reading the uploaded file from Vercel Blob failed: Blob store suspended.');
+    } finally {
+      getFails = false;
     }
   });
 

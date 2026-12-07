@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { getAccessResults, type Payload, type PayloadRequest } from 'payload';
 import { z } from 'zod';
 import {
+  canonicalMimeType,
   checkContent,
   checkFilename,
   checkMimeType,
@@ -44,12 +45,25 @@ const fallbackStorage = routeStorage();
  */
 const storagesByTool = new Map<string, UploadStorage>();
 
+/** The first configured storage of each kind, for uploads of a tool that has been renamed */
+const storagesByName = new Map<string, UploadStorage>();
+
 /** The storage that keeps an upload's file */
 function storageOf(record: UploadRecord) {
   const storage = storagesByTool.get(record.tools.complete);
   if (storage?.name === record.storage) return storage;
-  return record.storage === routeStorageName ? fallbackStorage : undefined;
+  if (record.storage === routeStorageName) return fallbackStorage;
+  return storagesByName.get(record.storage);
 }
+
+/**
+ * How long after its URL expired an uploaded file can still be completed, and is kept: the
+ * upload itself had to finish before the expiry, the completion may come a bit later
+ */
+export const completionGraceMs = 60 * 60 * 1000;
+
+/** How long a completion call keeps others from completing the same upload */
+const completionClaimMs = 5 * 60 * 1000;
 
 /** The storage to use now: the configured one, or the default route if it isn't available */
 function currentStorage(twoStep: ResolvedTwoStepOptions) {
@@ -100,14 +114,16 @@ async function discard(payload: Payload, record: UploadRecord) {
 }
 
 /**
- * Deletes the uploads that were never completed and whose URL has expired, with their files.
- * `createMediaUpload` runs it on every call; call it from a scheduled job to clean up sooner.
+ * Deletes the uploads that were never completed, with their files, an hour (`completionGraceMs`)
+ * after their URL expired. `createMediaUpload` runs it on every call; call it from a scheduled job
+ * to clean up sooner.
  */
 export async function cleanupMediaUploads(payload: Payload, { now = Date.now() } = {}) {
   const ids = await recordIds(payload);
   const records = await Promise.all(ids.map(async (id) => getRecord(payload, id)));
   const expired = records.filter(
-    (record): record is UploadRecord => record !== null && record.expiresAt < now,
+    (record): record is UploadRecord =>
+      record !== null && record.expiresAt + completionGraceMs < now,
   );
 
   await Promise.all(expired.map(async (record) => discard(payload, record)));
@@ -129,6 +145,9 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
   const { collection, mimeTypes } = options;
   const { createName, completeName } = twoStep;
   storagesByTool.set(completeName, twoStep.storage);
+  if (!storagesByName.has(twoStep.storage.name)) {
+    storagesByName.set(twoStep.storage.name, twoStep.storage);
+  }
 
   const fieldNames = options.fields.map((field) => `\`${field.name}\``).join(', ');
   const maxBytes = currentMaxBytes(twoStep);
@@ -151,10 +170,11 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         const parsed: Record<string, unknown> = z
           .object(createParameters(localization))
           .parse(args);
-        const mimeType = String(parsed.mimeType);
         const size = Number(parsed.size);
 
-        checkMimeType(mimeType, mimeTypes);
+        checkMimeType(String(parsed.mimeType), mimeTypes);
+        // Its standard name, e.g. `image/jpeg` for `image/jpg`, for the storage and the document
+        const mimeType = canonicalMimeType(String(parsed.mimeType));
         checkApiKeyMayCreate(req, collection);
         await checkUserMayCreate(req, collection);
         const filename = checkFilename(String(parsed.filename));
@@ -236,16 +256,40 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         if (!storage) {
           throw new UploadMediaError(`The upload's storage "${record.storage}" isn't configured.`);
         }
-        if (record.expiresAt < Date.now()) {
-          await discard(payload, record);
-          throw new UploadMediaError(
+        const now = Date.now();
+        const expired = () =>
+          new UploadMediaError(
             `Upload "${uploadId}" has expired. Start a new one with ${createName}.`,
           );
+        if (record.expiresAt + completionGraceMs < now) {
+          await discard(payload, record);
+          throw expired();
         }
+        // A second call, e.g. a retry while the first is still downloading the file. Not atomic
+        // (the KV store has no compare-and-set), but it closes the window down to two KV calls.
+        if (
+          record.completingSince !== undefined &&
+          now - record.completingSince < completionClaimMs
+        ) {
+          throw new UploadMediaError(
+            `Upload "${uploadId}" is being completed by another call. Wait for its result.`,
+          );
+        }
+        const { completingSince: _, ...unclaimed } = record;
+        await setRecord(payload, { ...unclaimed, completingSince: now });
 
         const stored = { upload: record, state: record.state, payload };
-        const bytes = await storage.read(stored);
+        const bytes = await storage.read(stored).catch(async (error: unknown) => {
+          await setRecord(payload, unclaimed);
+          throw error;
+        });
         if (!bytes) {
+          // The upload had to finish before its URL expired
+          if (record.expiresAt < now) {
+            await discard(payload, record);
+            throw expired();
+          }
+          await setRecord(payload, unclaimed);
           throw new UploadMediaError(
             `Nothing has been uploaded for "${uploadId}" yet. Run the \`curl\` command from ` +
               `${createName} first, then call ${completeName} again.`,

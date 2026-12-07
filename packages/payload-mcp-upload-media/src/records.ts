@@ -32,6 +32,8 @@ export type UploadRecord = PendingUpload & {
   state: Record<string, unknown>;
   /** The names of the two tools, for messages */
   tools: { create: string; complete: string };
+  /** When a completion call started working on the upload, so a second call waits for it */
+  completingSince?: number;
 };
 
 export const recordKey = (id: string) => `${recordPrefix}${id}`;

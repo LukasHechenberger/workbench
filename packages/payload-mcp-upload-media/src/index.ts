@@ -13,6 +13,7 @@ export {
   defaultMaxBytes,
   defaultMimeTypes,
   matchesMimeType,
+  scriptableMimeTypes,
   type UploadedFile,
   UploadMediaError,
 } from './decode';

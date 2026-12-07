@@ -67,14 +67,34 @@ export const canonicalMimeType = (mimeType: string) => {
 
 const detectable = new Set([...detectableMimeTypes].map(canonicalMimeType));
 
-/** Whether a MIME type is one of the accepted ones, which may be patterns such as `video/*` */
+/**
+ * Formats that can run scripts when a browser opens them from the app's domain (stored XSS). A
+ * pattern such as `image/*` or `*\/*` doesn't match them: they are accepted only when listed.
+ */
+export const scriptableMimeTypes: readonly string[] = [
+  'image/svg+xml',
+  'text/html',
+  'application/xhtml+xml',
+  'text/xml',
+  'application/xml',
+  'text/javascript',
+  'application/javascript',
+  'application/ecmascript',
+];
+
+/**
+ * Whether a MIME type is one of the accepted ones, which may be patterns such as `video/*`.
+ * Patterns don't match `scriptableMimeTypes`.
+ */
 export function matchesMimeType(mimeType: string, accepted: readonly string[]) {
-  const [type, subtype] = canonicalMimeType(mimeType).split('/');
+  const canonical = canonicalMimeType(mimeType);
+  const [type] = canonical.split('/');
+  const scriptable = scriptableMimeTypes.includes(canonical);
   return accepted.some((pattern) => {
     const [patternType, patternSubtype] = pattern.toLowerCase().split('/');
-    if (patternType === '*') return true;
-    if (patternSubtype === '*') return patternType === type;
-    return canonicalMimeType(pattern) === `${type}/${subtype}`;
+    if (patternType === '*') return !scriptable;
+    if (patternSubtype === '*') return !scriptable && patternType === type;
+    return canonicalMimeType(pattern) === canonical;
   });
 }
 
@@ -194,5 +214,6 @@ export async function decodeUpload(
   const name = checkFilename(filename);
   await checkContent({ data: bytes, filename: name, mimeType }, check);
 
-  return { data: bytes, mimetype: mimeType, name, size: bytes.byteLength };
+  // Stored under its standard name, e.g. `image/jpeg` for `image/jpg`
+  return { data: bytes, mimetype: canonicalMimeType(mimeType), name, size: bytes.byteLength };
 }

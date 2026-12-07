@@ -1,5 +1,7 @@
 import path from 'node:path';
 import { del, get, issueSignedToken, presignUrl } from '@vercel/blob';
+import { canonicalMimeType, UploadMediaError } from './decode';
+import { errorMessage } from './document';
 import type { UploadStorage } from './storage';
 
 /** Options of `vercelBlobStorage` */
@@ -17,7 +19,7 @@ export type VercelBlobStorageOptions = {
   maxBytes?: number;
 };
 
-/** The file extension of common MIME types: Blob takes the content type from the path */
+/** The file extension of common MIME types, so the staged file is served with its type */
 const extensions: Record<string, string> = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -31,12 +33,19 @@ const extensions: Record<string, string> = {
   'audio/mpeg': 'mp3',
   'audio/wav': 'wav',
   'audio/ogg': 'ogg',
+  'audio/mp4': 'm4a',
+  'audio/flac': 'flac',
+  'audio/aac': 'aac',
   'application/pdf': 'pdf',
+  'text/plain': 'txt',
+  'text/csv': 'csv',
+  'application/json': 'json',
+  'application/zip': 'zip',
 };
 
 /** The staged file's extension: by its MIME type, else its name's, else `bin` */
 function extensionOf(upload: { filename: string; mimeType: string }) {
-  const known = extensions[upload.mimeType.toLowerCase()];
+  const known = extensions[canonicalMimeType(upload.mimeType)];
   if (known) return known;
   const fromName = path.extname(upload.filename).slice(1).toLowerCase();
   return /^[\da-z]{1,10}$/.test(fromName) ? fromName : 'bin';
@@ -69,10 +78,12 @@ export function vercelBlobStorage(options: VercelBlobStorageOptions = {}) {
     available: () => Boolean(token()),
     prepare: async ({ upload }) => {
       const pathname = `${prefix}${upload.id}.${extensionOf(upload)}`;
+      // No `allowedContentTypes`: Blob compares them with the type it derives from the path's
+      // extension, which can differ from the claimed type (e.g. `image/jpg`). The content is
+      // checked on completion anyway, from its bytes.
       const constraints = {
         pathname,
         validUntil: upload.expiresAt,
-        allowedContentTypes: [upload.mimeType],
         maximumSizeInBytes: upload.size,
       };
       const signedToken = await issueSignedToken({
@@ -97,12 +108,19 @@ export function vercelBlobStorage(options: VercelBlobStorageOptions = {}) {
       const pathname = pathnameOf(state);
       if (!pathname) return undefined;
 
-      // The presigned URL caps the size at the announced one, so this stays small
+      // The presigned URL caps the size at the announced one. `get` answers `null` for a file
+      // that isn't there; other errors (token, network) must not read as "not uploaded yet".
       const result = await get(pathname, {
         access,
         token: readWriteToken(),
         useCache: false,
-      }).catch(() => null);
+      }).catch((error: unknown) => {
+        throw new UploadMediaError(
+          `Reading the uploaded file from Vercel Blob failed: ${errorMessage(error)}. Call ` +
+            'the completion tool again later; the file is kept until the upload expires.',
+          { cause: error },
+        );
+      });
       if (result?.statusCode !== 200) return undefined;
 
       return Buffer.from(await new Response(result.stream).arrayBuffer());

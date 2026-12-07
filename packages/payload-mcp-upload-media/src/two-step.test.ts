@@ -193,12 +193,11 @@ describe('the two-step upload', () => {
     expect((await put(request, uploadUrl, file)).status).toBe(200);
   });
 
-  test('refuses an expired upload, and deletes it', async () => {
+  test('refuses an upload after its URL expired, and deletes it', async () => {
     const tools = setup({ twoStep: { expiresIn: 60 } });
     const request = mcpRequest();
     const file = await image('png');
     const { uploadId, uploadUrl } = await createUpload(tools, file, request);
-    expect((await put(request, uploadUrl, file)).status).toBe(200);
 
     const now = Date.now;
     Date.now = () => now() + 61_000;
@@ -214,6 +213,78 @@ describe('the two-step upload', () => {
     expect(request.create).not.toHaveBeenCalled();
   });
 
+  test('completes a file uploaded in time for an hour after the URL expired', async () => {
+    const tools = setup({ twoStep: { expiresIn: 60 } });
+    const request = mcpRequest();
+    const file = await image('png');
+    const late = await createUpload(tools, file, request);
+    await put(request, late.uploadUrl, file);
+    const tooLate = await createUpload(tools, file, request);
+    await put(request, tooLate.uploadUrl, file);
+
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 30 * 60_000;
+      expect((await complete(tools, late.uploadId, request)).result).toMatchObject({ id: 7 });
+
+      Date.now = () => now() + 61 * 60_000 + 60_000;
+      expect(await rejectionMessage(complete(tools, tooLate.uploadId, request))).toMatch(
+        'has expired',
+      );
+    } finally {
+      Date.now = now;
+    }
+    expect(kvKeys(request)).toEqual([]);
+  });
+
+  test('refuses a second completion while the first is still running', async () => {
+    const staged = memoryStorage();
+    const reading = Promise.withResolvers<void>();
+    const slow: UploadStorage = {
+      ...staged.storage,
+      read: async (args) => {
+        await reading.promise;
+        return staged.storage.read(args);
+      },
+    };
+    const tools = setup({ twoStep: { storage: slow } });
+    const request = mcpRequest();
+    const file = await image('png');
+    const { uploadId } = await createUpload(tools, file, request);
+    staged.staged.set(uploadId, file);
+
+    const first = complete(tools, uploadId, request);
+    // Let the first call claim the upload and start reading
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await rejectionMessage(complete(tools, uploadId, request))).toBe(
+      `Upload "${uploadId}" is being completed by another call. Wait for its result.`,
+    );
+    reading.resolve();
+    expect((await first).result).toMatchObject({ id: 7 });
+    expect(request.create).toHaveBeenCalledTimes(1);
+  });
+
+  test('keeps the upload when reading the staged file fails, so it can be retried', async () => {
+    const staged = memoryStorage();
+    let failing = true;
+    const flaky: UploadStorage = {
+      ...staged.storage,
+      read: async (args) => {
+        if (failing) throw new UploadMediaError('Storage down');
+        return staged.storage.read(args);
+      },
+    };
+    const tools = setup({ twoStep: { storage: flaky } });
+    const request = mcpRequest();
+    const file = await image('png');
+    const { uploadId } = await createUpload(tools, file, request);
+    staged.staged.set(uploadId, file);
+
+    expect(await rejectionMessage(complete(tools, uploadId, request))).toBe('Storage down');
+    failing = false;
+    expect((await complete(tools, uploadId, request)).result).toMatchObject({ id: 7 });
+  });
+
   test('refuses a file of another size', async () => {
     const tools = setup();
     const request = mcpRequest();
@@ -226,6 +297,28 @@ describe('the two-step upload', () => {
     const { status, body } = await put(request, tooSmall.uploadUrl, file, 0);
     expect(status).toBe(400);
     expect(body.error).toMatch(/^Received \d+ bytes, but the upload was created for \d+/);
+  });
+
+  test('stops reading a body without Content-Length once it is too big', async () => {
+    const tools = setup();
+    const request = mcpRequest();
+    const file = await image('png');
+    const { uploadUrl } = await createUpload(tools, file, request);
+    const parsed = new URL(uploadUrl);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a chunked request, no length
+    const req = {
+      payload: request.req.payload,
+      routeParams: { id: decodeURIComponent(parsed.pathname.split('/').at(-1) ?? '') },
+      searchParams: parsed.searchParams,
+      headers: new Headers(),
+      body: new Response(Buffer.concat([file, Buffer.alloc(10)])).body,
+    } as unknown as PayloadRequest;
+
+    const response = await receiveRouteUpload(req);
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({
+      error: expect.stringContaining('Received more bytes, but the upload was created for'),
+    });
   });
 
   test('refuses files over the limit before they are uploaded', async () => {
@@ -399,7 +492,11 @@ describe('the two-step upload', () => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the fake has the KV store
     const payload = request.req.payload as never;
     expect(await cleanupMediaUploads(payload)).toEqual({ deleted: 0 });
+    // Kept for an hour after the URL expired, so a file uploaded in time can still be completed
     expect(await cleanupMediaUploads(payload, { now: Date.now() + 61_000 })).toEqual({
+      deleted: 0,
+    });
+    expect(await cleanupMediaUploads(payload, { now: Date.now() + 61 * 60_000 + 61_000 })).toEqual({
       deleted: 2,
     });
     expect(kvKeys(request)).toEqual([]);
@@ -414,7 +511,7 @@ describe('the two-step upload', () => {
     await put(request, old.uploadUrl, file);
 
     const now = Date.now;
-    Date.now = () => now() + 61_000;
+    Date.now = () => now() + 61 * 60_000 + 61_000;
     try {
       const fresh = await createUpload(tools, file, request);
       expect(kvKeys(request)).toEqual([`payload-mcp-upload-media:upload:${fresh.uploadId}`]);

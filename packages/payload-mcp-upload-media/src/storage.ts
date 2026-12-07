@@ -93,6 +93,24 @@ export function routeStorage({ maxBytes = defaultRouteMaxBytes }: { maxBytes?: n
 const json = (status: number, body: Record<string, unknown>) => Response.json(body, { status });
 
 /**
+ * A request's body, `undefined` once it gets bigger than `limit`: without a `Content-Length`
+ * (chunked), it is read as a stream, so a huge body isn't held in memory
+ */
+async function readBody(req: PayloadRequest, limit: number) {
+  const stream = req.body;
+  if (!stream) return Buffer.from((await req.arrayBuffer?.()) ?? new ArrayBuffer(0));
+
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.byteLength;
+    if (size > limit) return undefined;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks, size);
+}
+
+/**
  * The route of `routeStorage`: checks the token (single use, not expired) and the size, then keeps
  * the file. Its format is checked on completion.
  */
@@ -126,14 +144,15 @@ export async function receiveRouteUpload(req: PayloadRequest): Promise<Response>
     });
   }
 
-  // Used up before the body is read, so a second request can't race it
+  // Used up before the body is read, so a later request is refused. Not atomic (the KV store has
+  // no compare-and-set): two requests at the same moment can both get here, the last one wins.
   await setRecord(payload, { ...record, state: { ...record.state, used: true } });
 
-  const body = Buffer.from((await req.arrayBuffer?.()) ?? new ArrayBuffer(0));
-  if (body.byteLength !== record.size) {
+  const body = await readBody(req, record.size);
+  if (body?.byteLength !== record.size) {
     return json(400, {
       error:
-        `Received ${body.byteLength} bytes, but the upload was created for ${record.size} ` +
+        `Received ${body ? body.byteLength : 'more'} bytes, but the upload was created for ${record.size} ` +
         `(${megabytes(record.size)}). Start a new one with ${record.tools.create} and the ` +
         "file's exact size.",
     });
