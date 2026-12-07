@@ -88,7 +88,16 @@ export function mcpRequest({
       height: 4,
     };
   });
-  const payload = { config, create, update, kv, logger: { warn: mock() } };
+  // The stored document: the storage adapter may have renamed the file after `create` returned
+  const findByID = mock(async (_options: Record<string, unknown>) => ({
+    id: 7,
+    url: '/api/media/file/shot-stored.png',
+    filename: 'shot-stored.png',
+    mimeType: 'image/png',
+    width: 4,
+    height: 4,
+  }));
+  const payload = { config, create, update, findByID, kv, logger: { warn: mock() } };
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- a stand-in with what the tools use
   const req = {
     payload,
@@ -99,7 +108,7 @@ export function mcpRequest({
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the settings the tools read
   const accessSettings = { ...settings, user } as unknown as MCPAccessSettings;
 
-  return { req, user, create, update, kv, accessSettings };
+  return { req, user, create, update, findByID, kv, accessSettings };
 }
 
 export type McpRequest = ReturnType<typeof mcpRequest>;

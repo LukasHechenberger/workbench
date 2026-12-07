@@ -138,8 +138,8 @@ describe('the two-step upload', () => {
     const { result } = await complete(tools, created.uploadId, request);
     expect(result).toEqual({
       id: 7,
-      url: '/api/media/file/shot-de.png',
-      filename: 'shot-de.png',
+      url: '/api/media/file/shot-stored.png',
+      filename: 'shot-stored.png',
       mimeType: 'image/png',
       width: 4,
       height: 4,

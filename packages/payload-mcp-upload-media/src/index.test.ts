@@ -102,11 +102,11 @@ describe('uploadMedia', () => {
       request,
     );
 
-    // The latest document, in case the storage adapter renamed the file
+    // The stored document, in case the storage adapter renamed the file
     expect(result).toStrictEqual({
       id: 7,
-      url: '/api/media/file/shot-fr.png',
-      filename: 'shot-fr.png',
+      url: '/api/media/file/shot-stored.png',
+      filename: 'shot-stored.png',
       mimeType: 'image/png',
       width: 4,
       height: 4,
@@ -195,12 +195,30 @@ describe('uploadMedia', () => {
     ).toMatch(/Created media document 7 .* "it" texts failed: Database down/);
   });
 
+  test("returns the last write's result if the user may not read the document", async () => {
+    const request = mcpRequest({ config: notLocalized });
+    request.findByID.mockImplementation(async () => {
+      throw new Error('You are not allowed to perform this action.');
+    });
+
+    const { result } = await setup().call(await png('A red bike'), request);
+    expect(result).toMatchObject({ id: 7, url: '/api/media/file/shot.png' });
+  });
+
   test('takes plain strings without localization', async () => {
     const request = mcpRequest({ config: notLocalized });
 
     const { parameters, result } = await setup().call(await png('A red bike'), request);
 
-    expect(result).toMatchObject({ id: 7, url: '/api/media/file/shot.png' });
+    // Read again after `create`, whose result has the file's name before the storage adapter ran
+    expect(result).toMatchObject({ id: 7, url: '/api/media/file/shot-stored.png' });
+    expect(request.findByID).toHaveBeenCalledWith({
+      collection: 'media',
+      id: 7,
+      depth: 0,
+      overrideAccess: false,
+      user: request.user,
+    });
     expect(request.create.mock.calls[0]?.[0]).toMatchObject({ data: { alt: 'A red bike' } });
     expect(request.create.mock.calls[0]?.[0]).not.toHaveProperty('locale');
     expect(request.update).not.toHaveBeenCalled();

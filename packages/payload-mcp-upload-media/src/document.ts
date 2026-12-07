@@ -86,6 +86,14 @@ export async function createDocument({
     }
   }
 
+  // `create` returns the document as it was before the storage adapter's hooks ran, which may
+  // rename the file (Vercel Blob adds a random suffix), so its URL may not exist. The stored
+  // document has the final name; without read access, the last write's result is what's left.
+  const stored = await payload
+    .findByID({ collection, id: created.id, depth: 0, overrideAccess: false, user })
+    .catch(() => undefined);
+  if (stored) result = stored;
+
   return {
     id: result.id,
     url: result.url,
