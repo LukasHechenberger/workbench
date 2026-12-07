@@ -254,6 +254,60 @@ describe('uploadMedia', () => {
     );
   });
 
+  test('takes fields that are not localized once, with the create', async () => {
+    const request = mcpRequest({ settings: { userMedia: { create: true } } });
+    const { tool, toolNamed, call } = setup(
+      {
+        collection: 'user-media',
+        fields: [
+          { name: 'organization', localized: false },
+          { name: 'kind', localized: false, required: false },
+        ],
+      },
+      { collections: { 'user-media': { enabled: { create: true } } } },
+    );
+
+    const { parameters } = await call(
+      { ...(await png()), organization: 'org-1', kind: 'logo' },
+      request,
+    );
+
+    expect(request.create.mock.calls[0]?.[0]).toMatchObject({
+      collection: 'user-media',
+      data: { organization: 'org-1', kind: 'logo' },
+      locale: 'en',
+    });
+    expect(request.update).not.toHaveBeenCalled();
+    // One string each, not one per locale; only the required one must be given
+    expect(parameters.safeParse({ ...(await png()), organization: 'org-1' }).success).toBe(true);
+    expect(parameters.safeParse({ ...(await png()), organization: { en: 'org-1' } }).success).toBe(
+      false,
+    );
+    expect(parameters.safeParse(await png()).success).toBe(false);
+    expect(tool.description).toContain(
+      'Upload an image to the "user-media" collection, with its `organization`, `kind`.',
+    );
+    expect(toolNamed('createMediaUpload').description).toContain(
+      'exact size in bytes, and its `organization`, `kind`. Returns',
+    );
+  });
+
+  test('mixes localized fields and fields that are not localized', async () => {
+    const request = mcpRequest();
+    const { tool, call } = setup({ fields: ['alt', { name: 'kind', localized: false }] });
+
+    await call({ ...(await png({ en: 'Bike', de: 'Fahrrad' })), kind: 'photo' }, request);
+
+    expect(request.create.mock.calls[0]?.[0]).toMatchObject({
+      data: { alt: 'Bike', kind: 'photo' },
+      locale: 'en',
+    });
+    expect(request.update.mock.calls.map(([options]) => options.data)).toEqual([
+      { alt: 'Fahrrad' },
+    ]);
+    expect(tool.description).toContain('with its `alt` per locale and its `kind`.');
+  });
+
   test('takes a name, a description, MIME types and a size limit', async () => {
     const { tool, call } = setup({
       name: 'uploadPhoto',

@@ -176,16 +176,16 @@ The tools don't download files from URLs: fetching an agent-supplied URL on the 
 
 `withUploadMedia(pluginOptions, options)`:
 
-| Option         | Default                          | Description                                                                                                                                                                                                          |
-| -------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `collection`   | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).                                                                       |
-| `fields`       | `['alt']`                        | The text fields to fill, per locale if the field is localized: a name, or `{ name, required?, description? }`. `required: false` makes it optional.                                                                  |
-| `mimeTypes`    | five image formats               | The accepted MIME types, or patterns such as `video/*` (`*/*` for any). Patterns don't match formats that can run scripts, such as SVG. Default: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`. |
-| `checkContent` | none                             | `({ data, filename, mimeType }) => void`, an additional check of each file after the built-in one. Throw an `UploadMediaError` to refuse the file.                                                                   |
-| `maxBytes`     | `3 * 1024 * 1024`                | The largest file `uploadMedia` takes, in bytes before base64.                                                                                                                                                        |
-| `name`         | `'uploadMedia'`                  | The base64 tool's name. It also names the API key checkbox and its column.                                                                                                                                           |
-| `description`  | generated from the other options | The base64 tool's description for the agent.                                                                                                                                                                         |
-| `twoStep`      | on                               | The two-step upload's options (below), or `false` for only `uploadMedia`.                                                                                                                                            |
+| Option         | Default                          | Description                                                                                                                                                                                                                                       |
+| -------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `collection`   | `'media'`                        | The upload collection's slug. It needs `create` enabled in the plugin's `collections` option (`enabled: true` or `enabled: { create: true }`).                                                                                                    |
+| `fields`       | `['alt']`                        | The text fields to fill, per locale if the config is localized: a name, or `{ name, required?, description?, localized? }`. `required: false` makes it optional; `localized: false` takes one value for a field that isn't localized (see below). |
+| `mimeTypes`    | five image formats               | The accepted MIME types, or patterns such as `video/*` (`*/*` for any). Patterns don't match formats that can run scripts, such as SVG. Default: `image/jpeg`, `image/png`, `image/webp`, `image/gif`, `image/avif`.                              |
+| `checkContent` | none                             | `({ data, filename, mimeType }) => void`, an additional check of each file after the built-in one. Throw an `UploadMediaError` to refuse the file.                                                                                                |
+| `maxBytes`     | `3 * 1024 * 1024`                | The largest file `uploadMedia` takes, in bytes before base64.                                                                                                                                                                                     |
+| `name`         | `'uploadMedia'`                  | The base64 tool's name. It also names the API key checkbox and its column.                                                                                                                                                                        |
+| `description`  | generated from the other options | The base64 tool's description for the agent.                                                                                                                                                                                                      |
+| `twoStep`      | on                               | The two-step upload's options (below), or `false` for only `uploadMedia`.                                                                                                                                                                         |
 
 `twoStep`:
 
@@ -197,7 +197,7 @@ The tools don't download files from URLs: fetching an agent-supplied URL on the 
 | `createName`   | `'createMediaUpload'`   | The first tool's name.                                                                |
 | `completeName` | `'completeMediaUpload'` | The second tool's name.                                                               |
 
-With `localization`, list only localized fields: a field that isn't localized would be overwritten by each locale's update. For example, a `product-images` collection with an optional caption, with its own tools:
+With `localization`, mark fields that aren't localized with `localized: false`; otherwise each locale's update would overwrite them. For example, a `product-images` collection with an optional caption, with its own tools:
 
 ```ts
 mcpPlugin(
@@ -229,6 +229,27 @@ mcpPlugin(
 ```
 
 The key then needs "ProductImages: create" (the plugin's label for the collection) and the checkboxes of the new tools. Each `withUploadMedia` can use its own `twoStep.storage`, also of the same kind (e.g. two Vercel Blob stores, or a public and a private one).
+
+### Fields that aren't localized
+
+A field with `localized: false` takes one string, set when the document is created, also with `localization` in the config. It fits a select, or a relationship by its id, e.g. an upload collection whose documents belong to an organization:
+
+```ts
+withUploadMedia(mcpOptions, {
+  collection: 'attachments',
+  name: 'uploadAttachment',
+  twoStep: {
+    createName: 'createAttachmentUpload',
+    completeName: 'completeAttachmentUpload',
+  },
+  fields: [
+    { name: 'organization', localized: false, description: "The owning organization's id" },
+    { name: 'category', localized: false, required: false, description: '"invoice" or "photo"' },
+  ],
+});
+```
+
+The value is passed on as the string the agent sends, so a relationship to a collection with numeric ids may not accept it. Payload's validation and access control still apply: the user must be allowed to create the document with that value.
 
 ## Other files (video, audio, PDF)
 
