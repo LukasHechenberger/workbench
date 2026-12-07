@@ -14,6 +14,7 @@ import { createDocument, errorMessage } from './document';
 import {
   accessSettings,
   collectionSettingsLabel,
+  fieldsList,
   getLocalization,
   jsonResult,
   localizedTool,
@@ -149,7 +150,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
     storagesByName.set(twoStep.storage.name, twoStep.storage);
   }
 
-  const fieldNames = options.fields.map((field) => `\`${field.name}\``).join(', ');
+  const fields = fieldsList(options.fields);
   const maxBytes = currentMaxBytes(twoStep);
   const minutes = Math.round(twoStep.expiresIn / 60);
 
@@ -158,8 +159,8 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
       name: createName,
       description:
         `Step 1 of 2 to upload ${options.kind === 'image' ? 'an image' : 'a'} file to the "${collection}" collection, without sending ` +
-        `its content through a tool call. Give the file's name, MIME type and exact size in bytes, ` +
-        `and its ${fieldNames} per locale. Returns an upload URL that is valid for ${minutes} ` +
+        `its content through a tool call. Give the file's name, MIME type and exact size in bytes` +
+        `${fields ? `, and ${fields}` : ''}. Returns an upload URL that is valid for ${minutes} ` +
         `minutes and works once, and a \`curl\` command: run it with the file's path to upload the ` +
         `raw file. Then call ${completeName} with the \`uploadId\`. Takes ${mimeTypes.join(', ')} ` +
         `up to ${megabytes(maxBytes)}. Only for API keys with ` +

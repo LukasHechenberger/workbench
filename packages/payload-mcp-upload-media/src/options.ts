@@ -13,16 +13,22 @@ import { routeStorage, type UploadStorage } from './storage';
 /** A custom tool of `@payloadcms/plugin-mcp` (an entry of its `mcp.tools` option) */
 export type MCPTool = NonNullable<NonNullable<MCPPluginConfig['mcp']>['tools']>[number];
 
-/** A localized text field the tools fill, e.g. `alt` */
+/** A text field the tools fill, e.g. `alt`: per locale if the config is localized */
 export type UploadMediaField =
   | string
   | {
       /** The field's name in the collection, also the tool parameter's name */
       name: string;
-      /** Whether the default locale's text is required. Default: `true` */
+      /** Whether the (default locale's) value is required. Default: `true` */
       required?: boolean;
       /** What the field holds, for the agent. Default: "The image's alt text" for `alt` */
       description?: string;
+      /**
+       * `false` for a field that isn't localized, such as a select or a relationship (by its id,
+       * as a string): the tools then take one value, set when the document is created. Default:
+       * `true`, one value per locale if the config is localized
+       */
+      localized?: boolean;
     };
 
 /** Options of the two-step upload (`createMediaUpload`, then `completeMediaUpload`) */
@@ -47,7 +53,10 @@ export type TwoStepUploadOptions = {
 export type UploadMediaOptions = {
   /** The slug of the upload collection. Default: `'media'` */
   collection?: string;
-  /** The text fields to fill, per locale if the config is localized. Default: `['alt']` */
+  /**
+   * The text fields to fill, per locale if the config is localized (unless a field is
+   * `localized: false`). Default: `['alt']`
+   */
   fields?: UploadMediaField[];
   /**
    * The accepted MIME types, or patterns such as `video/*` (`*\/*` for any). Default: JPEG, PNG,
@@ -85,7 +94,12 @@ export const toCamelCase = (value: string) =>
 export const collectionSettingsLabel = (slug: string) =>
   `${slug.charAt(0).toUpperCase()}${toCamelCase(slug).slice(1)}`;
 
-export type ResolvedField = { name: string; required: boolean; description: string };
+export type ResolvedField = {
+  name: string;
+  required: boolean;
+  description: string;
+  localized: boolean;
+};
 
 export type ResolvedTwoStepOptions = {
   storage: UploadStorage;
@@ -107,6 +121,19 @@ export type ResolvedOptions = {
   description: string;
   twoStep: ResolvedTwoStepOptions | undefined;
 };
+
+const listOf = (fields: ResolvedField[]) => fields.map((field) => `\`${field.name}\``).join(', ');
+
+/** The fields for the tools' descriptions, e.g. "its `alt` per locale and its `kind`" */
+export function fieldsList(fields: ResolvedField[]) {
+  const localized = fields.filter((field) => field.localized);
+  const other = fields.filter((field) => !field.localized);
+  const parts = [
+    ...(localized.length > 0 ? [`its ${listOf(localized)} per locale`] : []),
+    ...(other.length > 0 ? [`its ${listOf(other)}`] : []),
+  ];
+  return parts.join(' and ');
+}
 
 /** The locales of a config, `undefined` if it isn't localized */
 export type Localization = { locales: string[]; defaultLocale: string } | undefined;
@@ -157,12 +184,17 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
       name: fieldName,
       required = true,
       description,
+      localized = true,
     } = typeof field === 'string' ? { name: field } : field;
     return {
       name: fieldName,
       required,
       description:
-        description ?? (fieldName === 'alt' ? `The ${kind}'s alt text` : `The "${fieldName}" text`),
+        description ??
+        (fieldName === 'alt'
+          ? `The ${kind}'s alt text`
+          : `The "${fieldName}" ${localized ? 'text' : 'value'}`),
+      localized,
     };
   });
 
@@ -186,10 +218,9 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   }
 
   const twoStep = resolveTwoStep(options.twoStep);
-  const fieldNames = fields.map((field) => `\`${field.name}\``).join(', ');
   const description =
     options.description ??
-    `Upload ${kind === 'image' ? 'an image' : 'a file'} to the "${collection}" collection, with its ${fieldNames} per locale. ` +
+    `Upload ${kind === 'image' ? 'an image' : 'a file'} to the "${collection}" collection${fieldsList(fields) ? `, with ${fieldsList(fields)}` : ''}. ` +
       `Returns the new document's id, to reference it in other documents, and its URL. Takes ` +
       `${mimeTypes.join(', ')} up to ${megabytes(maxBytes)}, as base64` +
       (twoStep
@@ -219,7 +250,7 @@ export function textParameters(options: ResolvedOptions, localization: Localizat
   const shape: z.ZodRawShape = {};
 
   for (const field of options.fields) {
-    if (!localization) {
+    if (!localization || !field.localized) {
       shape[field.name] = field.required
         ? text(field.description)
         : text(field.description).optional();
@@ -290,7 +321,10 @@ export function textsByLocale(
 
   for (const field of options.fields) {
     const value = args[field.name];
-    if (localization) {
+    if (localization && !field.localized) {
+      // Set with the create, which writes the default locale
+      add(localization.defaultLocale, field.name, value);
+    } else if (localization) {
       const perLocale = isRecord(value) ? value : {};
       for (const locale of localization.locales) add(locale, field.name, perLocale[locale]);
     } else {
