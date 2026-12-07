@@ -1,5 +1,11 @@
 # @lhechenberger/payload-mcp-upload-media
 
+## 0.2.0
+
+### Minor Changes
+
+- [#33](https://github.com/LukasHechenberger/workbench/pull/33) [`dde1f8c`](https://github.com/LukasHechenberger/workbench/commit/dde1f8c4a9dbe75d9db7f071715bf69b508ff49b) - Take fields that aren't localized (`localized: false`), e.g. a select or a relationship by its id: one value, set when the document is created
+
 ## 0.1.0
 
 ### Minor Changes

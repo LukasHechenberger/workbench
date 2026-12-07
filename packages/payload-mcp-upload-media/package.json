@@ -1,6 +1,6 @@
 {
   "name": "@lhechenberger/payload-mcp-upload-media",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "MCP tools for Payload's MCP plugin that upload images and other files, with localized texts such as alt texts, through the collection's normal upload path",
   "keywords": [
     "mcp",
