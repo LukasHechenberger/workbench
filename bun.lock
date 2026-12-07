@@ -38,7 +38,7 @@
     },
     "packages/payload-mcp-upload-media": {
       "name": "@lhechenberger/payload-mcp-upload-media",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "dependencies": {
         "file-type": "^21.3.4",
       },
