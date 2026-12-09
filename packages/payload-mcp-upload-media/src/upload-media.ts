@@ -1,4 +1,4 @@
-import type { PayloadRequest } from 'payload';
+import type { PayloadRequest, SanitizedConfig } from 'payload';
 import { z } from 'zod';
 import { decodeUpload, megabytes, UploadMediaError } from './decode';
 import { createDocument } from './document';
@@ -29,10 +29,10 @@ export function createUploadMediaTool(options: ResolvedOptions) {
   return localizedTool(
     {
       name: options.name,
-      description: options.description,
       handler: async (args: Record<string, unknown>, req: PayloadRequest) => {
-        const localization = getLocalization(req.payload.config);
-        const parsed: Record<string, unknown> = z.object(parameters(localization)).parse(args);
+        const { config } = req.payload;
+        const localization = getLocalization(config);
+        const parsed: Record<string, unknown> = z.object(parameters(config)).parse(args);
 
         checkApiKeyMayCreate(req, options.collection);
         const file = await decodeUpload(
@@ -50,15 +50,15 @@ export function createUploadMediaTool(options: ResolvedOptions) {
             file,
             localization,
             req,
-            texts: textsByLocale(options, localization, parsed),
+            texts: textsByLocale(options.fieldsFor(config), localization, parsed),
           }),
         );
       },
     },
-    (localization) => parameters(localization),
+    (config) => ({ description: options.descriptionFor(config), parameters: parameters(config) }),
   );
 
-  function parameters(localization: Parameters<typeof textParameters>[1]): z.ZodRawShape {
+  function parameters(config: SanitizedConfig | undefined): z.ZodRawShape {
     return {
       data: z
         .string()
@@ -68,7 +68,7 @@ export function createUploadMediaTool(options: ResolvedOptions) {
         ),
       filename: z.string().min(1).describe('The file name, e.g. "photo.webp"'),
       mimeType: mimeTypeParameter(options),
-      ...textParameters(options, localization),
+      ...textParameters(options.fieldsFor(config), config && getLocalization(config)),
     };
   }
 }

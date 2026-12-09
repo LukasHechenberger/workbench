@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getAccessResults, type Payload, type PayloadRequest } from 'payload';
+import { getAccessResults, type Payload, type PayloadRequest, type SanitizedConfig } from 'payload';
 import { z } from 'zod';
 import {
   canonicalMimeType,
@@ -150,27 +150,29 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
     storagesByName.set(twoStep.storage.name, twoStep.storage);
   }
 
-  const fields = fieldsList(options.fields);
   const maxBytes = currentMaxBytes(twoStep);
   const minutes = Math.round(twoStep.expiresIn / 60);
+  const createDescription = (config: SanitizedConfig | undefined) => {
+    const fields = fieldsList(options.fieldsFor(config));
+    return (
+      `Step 1 of 2 to upload ${options.kind === 'image' ? 'an image' : 'a'} file to the "${collection}" collection, without sending ` +
+      `its content through a tool call. Give the file's name, MIME type and exact size in bytes` +
+      `${fields ? `, and ${fields}` : ''}. Returns an upload URL that is valid for ${minutes} ` +
+      `minutes and works once, and a \`curl\` command: run it with the file's path to upload the ` +
+      `raw file. Then call ${completeName} with the \`uploadId\`. Takes ${mimeTypes.join(', ')} ` +
+      `up to ${megabytes(maxBytes)}. Only for API keys with ` +
+      `"${collectionSettingsLabel(collection)}: create".`
+    );
+  };
 
   const create = localizedTool(
     {
       name: createName,
-      description:
-        `Step 1 of 2 to upload ${options.kind === 'image' ? 'an image' : 'a'} file to the "${collection}" collection, without sending ` +
-        `its content through a tool call. Give the file's name, MIME type and exact size in bytes` +
-        `${fields ? `, and ${fields}` : ''}. Returns an upload URL that is valid for ${minutes} ` +
-        `minutes and works once, and a \`curl\` command: run it with the file's path to upload the ` +
-        `raw file. Then call ${completeName} with the \`uploadId\`. Takes ${mimeTypes.join(', ')} ` +
-        `up to ${megabytes(maxBytes)}. Only for API keys with ` +
-        `"${collectionSettingsLabel(collection)}: create".`,
       handler: async (args: Record<string, unknown>, req: PayloadRequest) => {
         const { payload } = req;
-        const localization = getLocalization(payload.config);
-        const parsed: Record<string, unknown> = z
-          .object(createParameters(localization))
-          .parse(args);
+        const { config } = payload;
+        const localization = getLocalization(config);
+        const parsed: Record<string, unknown> = z.object(createParameters(config)).parse(args);
         const size = Number(parsed.size);
 
         checkMimeType(String(parsed.mimeType), mimeTypes);
@@ -213,7 +215,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         await setRecord(payload, {
           ...upload,
           apiKey: apiKeyId(req),
-          texts: textsByLocale(options, localization, parsed),
+          texts: textsByLocale(options.fieldsFor(config), localization, parsed),
           storage: storage.name,
           state,
           tools: { create: createName, complete: completeName },
@@ -232,22 +234,24 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         });
       },
     },
-    (localization) => createParameters(localization),
+    (config) => ({ description: createDescription(config), parameters: createParameters(config) }),
   );
 
   const complete = localizedTool(
     {
       name: completeName,
-      description:
-        `Step 2 of 2 of an upload to the "${collection}" collection: after the file has been ` +
-        `uploaded with the \`curl\` command from ${createName}, checks it and creates the document. ` +
-        `Returns the new document's id, to reference it in other documents, its URL, and for an image its width and height.`,
       handler: async (args: Record<string, unknown>, req: PayloadRequest) => {
         const { payload } = req;
         const { uploadId } = z.object({ uploadId: z.string().min(1) }).parse(args);
 
         const record = await getRecord(payload, uploadId);
-        if (!record || record.apiKey !== apiKeyId(req) || record.collection !== collection) {
+        if (record && record.apiKey === apiKeyId(req) && record.collection !== collection) {
+          throw new UploadMediaError(
+            `Upload "${uploadId}" is an upload to the "${record.collection}" collection: ` +
+              `complete it with ${record.tools.complete}, not ${completeName}.`,
+          );
+        }
+        if (!record || record.apiKey !== apiKeyId(req)) {
           throw new UploadMediaError(
             `Unknown upload "${uploadId}": it doesn't exist, was completed already, or was ` +
               `created with another API key. Start a new one with ${createName}.`,
@@ -333,13 +337,19 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
       },
     },
     () => ({
-      uploadId: z.string().min(1).describe(`The \`uploadId\` that ${createName} returned`),
+      description:
+        `Step 2 of 2 of an upload to the "${collection}" collection: after the file has been ` +
+        `uploaded with the \`curl\` command from ${createName}, checks it and creates the document. ` +
+        `Returns the new document's id, to reference it in other documents, its URL, and for an image its width and height.`,
+      parameters: {
+        uploadId: z.string().min(1).describe(`The \`uploadId\` that ${createName} returned`),
+      },
     }),
   );
 
   return [create, complete];
 
-  function createParameters(localization: Parameters<typeof textParameters>[1]): z.ZodRawShape {
+  function createParameters(config: SanitizedConfig | undefined): z.ZodRawShape {
     return {
       filename: z.string().min(1).describe('The file name, e.g. "photo.webp"'),
       mimeType: mimeTypeParameter(options),
@@ -348,7 +358,7 @@ export function createTwoStepTools(options: ResolvedOptions, twoStep: ResolvedTw
         .int()
         .positive()
         .describe(`The file's exact size in bytes, at most ${maxBytes}`),
-      ...textParameters(options, localization),
+      ...textParameters(options.fieldsFor(config), config && getLocalization(config)),
     };
   }
 }

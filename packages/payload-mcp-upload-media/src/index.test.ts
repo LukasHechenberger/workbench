@@ -2,12 +2,15 @@ import { describe, expect, mock, test } from 'bun:test';
 import type { MCPAccessSettings } from '@payloadcms/plugin-mcp';
 import type { PayloadRequest } from 'payload';
 import { z } from 'zod';
-import { mcpAccessSettingsContextKey, withUploadMedia } from '.';
+import { mcpAccessSettingsContextKey, type UploadMediaOptions, withUploadMedia } from '.';
+import { fieldsList } from './options';
 import {
   base64,
   mcpRequest,
   mediaPluginOptions,
   mp4,
+  collections,
+  localized,
   notLocalized,
   rejectionMessage,
   setup,
@@ -18,6 +21,15 @@ const png = async (alt?: unknown) => ({
   filename: 'shot.png',
   mimeType: 'image/png',
   ...(alt === undefined ? {} : { alt }),
+});
+
+/** The error of a call with these fields, on a config with these collections */
+const refusal = async (fields: UploadMediaOptions['fields'], config: object = localized) =>
+  rejectionMessage(setup({ fields }).call(await png(), mcpRequest({ config })));
+
+const withField = (definition: object) => ({
+  ...localized,
+  collections: [{ slug: 'media', fields: [definition] }],
 });
 
 describe('withUploadMedia', () => {
@@ -285,10 +297,10 @@ describe('uploadMedia', () => {
     );
     expect(parameters.safeParse(await png()).success).toBe(false);
     expect(tool.description).toContain(
-      'Upload an image to the "user-media" collection, with its `organization`, `kind`.',
+      'Upload an image to the "user-media" collection, with its `organization` and `kind`.',
     );
     expect(toolNamed('createMediaUpload').description).toContain(
-      'exact size in bytes, and its `organization`, `kind`. Returns',
+      'exact size in bytes, and its `organization` and `kind`. Returns',
     );
   });
 
@@ -356,9 +368,138 @@ describe('uploadMedia', () => {
     ).toMatch('Unsupported MIME type "image/png"');
   });
 
+  test("takes the fields' settings from the collection's field config", async () => {
+    const request = mcpRequest({ settings: { userMedia: { create: true } } });
+    const { tool, call } = setup(
+      { collection: 'user-media', fields: ['organization', 'kind'] },
+      { collections: { 'user-media': { enabled: { create: true } } } },
+    );
+
+    const { parameters } = await call(
+      { ...(await png()), organization: 'org-1', kind: 'logo' },
+      request,
+    );
+
+    // Neither is localized: one value each, set with the create
+    expect(request.create.mock.calls[0]?.[0]).toMatchObject({
+      data: { organization: 'org-1', kind: 'logo' },
+      locale: 'en',
+    });
+    // `organization` is required, `kind` isn't, and takes only its options
+    expect(parameters.safeParse({ ...(await png()), organization: 'org-1' }).success).toBe(true);
+    expect(parameters.safeParse(await png()).success).toBe(false);
+    expect(
+      parameters.safeParse({ ...(await png()), organization: 'org-1', kind: 'banner' }).success,
+    ).toBe(false);
+    const shape = z.object(tool.parameters).shape;
+    expect(shape.kind?.description).toBe('The "kind": one of "logo", "photo"');
+    expect(shape.organization?.description).toBe('The ID of a "organizations" document');
+    expect(tool.description).toContain('with its `organization` and `kind`.');
+  });
+
+  test('lets the options override the field config', async () => {
+    const request = mcpRequest();
+    const { tool, call } = setup({
+      fields: [
+        { name: 'alt', localized: false, required: false, description: 'A short alt text' },
+        { name: 'caption', required: true },
+        { name: 'kind', description: 'What the image shows' },
+      ],
+    });
+
+    const { parameters } = await call(
+      { ...(await png()), alt: 'Bike', caption: { en: 'A bike' }, kind: 'photo' },
+      request,
+    );
+
+    expect(request.create.mock.calls[0]?.[0]).toMatchObject({
+      data: { alt: 'Bike', caption: 'A bike', kind: 'photo' },
+    });
+    expect(parameters.safeParse({ ...(await png()), caption: { en: 'A bike' } }).success).toBe(
+      true,
+    );
+    expect(parameters.safeParse({ ...(await png()), alt: 'Bike' }).success).toBe(false);
+    const shape = z.object(tool.parameters).shape;
+    expect(shape.alt?.description).toBe('A short alt text');
+    expect(shape.kind?.description).toBe('What the image shows');
+    expect(tool.description).toContain('with its `caption` per locale and its `alt` and `kind`.');
+  });
+
+  test('sends the ID of a collection with numeric IDs as a number', async () => {
+    const config = {
+      ...notLocalized,
+      collections: [
+        ...collections.filter((collection) => collection.slug !== 'organizations'),
+        { slug: 'organizations', fields: [{ name: 'id', type: 'number' }] },
+      ],
+    };
+    const request = mcpRequest({ config, settings: { userMedia: { create: true } } });
+    const { call } = setup(
+      { collection: 'user-media', fields: ['organization'] },
+      { collections: { 'user-media': { enabled: { create: true } } } },
+    );
+
+    const { parameters } = await call({ ...(await png()), organization: '42' }, request);
+
+    expect(request.create.mock.calls[0]?.[0]).toMatchObject({ data: { organization: 42 } });
+    expect(parameters.safeParse({ ...(await png()), organization: 'org-1' }).success).toBe(false);
+
+    // The database's default ID type, without an `id` field
+    const serial = mcpRequest({
+      config: { ...notLocalized, db: { defaultIDType: 'number' } },
+      settings: { userMedia: { create: true } },
+    });
+    await call({ ...(await png()), organization: '43' }, serial);
+    expect(serial.create.mock.calls[0]?.[0]).toMatchObject({ data: { organization: 43 } });
+  });
+
+  test("refuses fields the collection doesn't have, or that take other values", async () => {
+    expect(await refusal(['title'])).toBe(
+      'uploadMedia: the "media" collection has no field "title" (in `fields`). Its fields: ' +
+        '"alt", "caption", "kind".',
+    );
+    expect(await refusal(['alt'], { ...localized, collections: [] })).toBe(
+      'uploadMedia: the config has no collection "media".',
+    );
+    expect(await refusal(['tags'], withField({ name: 'tags', type: 'json' }))).toStartWith(
+      'uploadMedia: the field "tags" of "media" is a json field, which the tools can\'t fill.',
+    );
+    expect(
+      await refusal(
+        ['tags'],
+        withField({ name: 'tags', type: 'select', hasMany: true, options: ['a'] }),
+      ),
+    ).toMatch('takes several values (`hasMany`)');
+    expect(
+      await refusal(
+        ['owner'],
+        withField({ name: 'owner', type: 'relationship', relationTo: ['organizations', 'users'] }),
+      ),
+    ).toMatch('relates to several collections');
+  });
+
   test('describes its limits by default', () => {
     expect(setup({ maxBytes: 2 * 1024 * 1024 }).tool.description).toContain(
       'Takes image/jpeg, image/png, image/webp, image/gif, image/avif up to 2.0 MB',
     );
+  });
+});
+
+const field = (name: string, isLocalized = false) => ({
+  name,
+  localized: isLocalized,
+  required: true,
+  description: '',
+});
+
+describe('fieldsList', () => {
+  test('joins the names with commas and "and"', () => {
+    expect(fieldsList([field('owner'), field('project'), field('category')])).toBe(
+      'its `owner`, `project` and `category`',
+    );
+    expect(fieldsList([field('alt', true), field('caption', true), field('kind')])).toBe(
+      'its `alt` and `caption` per locale and its `kind`',
+    );
+    expect(fieldsList([])).toBe('');
   });
 });

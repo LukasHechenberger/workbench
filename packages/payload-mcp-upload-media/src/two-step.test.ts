@@ -435,7 +435,10 @@ describe('the two-step upload', () => {
       await rejectionMessage(
         tools.callTool('completePhotoUpload', { uploadId: medium.uploadId }, request),
       ),
-    ).toMatch('Unknown upload');
+    ).toMatch(
+      `Upload "${medium.uploadId}" is an upload to the "media" collection: complete it with ` +
+        'completeMediaUpload, not completePhotoUpload.',
+    );
     expect(await complete(tools, medium.uploadId, request)).toBeDefined();
     expect(media.removed).toEqual([medium.uploadId]);
   });

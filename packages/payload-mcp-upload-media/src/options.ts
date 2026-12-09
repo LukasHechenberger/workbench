@@ -8,25 +8,40 @@ import {
   isMimeType,
   megabytes,
 } from './decode';
+import {
+  type FieldOption,
+  fieldFromOptions,
+  fieldValue,
+  type ResolvedField,
+  resolveField,
+  valueSchema,
+} from './fields';
 import { routeStorage, type UploadStorage } from './storage';
+
+export type { ResolvedField } from './fields';
 
 /** A custom tool of `@payloadcms/plugin-mcp` (an entry of its `mcp.tools` option) */
 export type MCPTool = NonNullable<NonNullable<MCPPluginConfig['mcp']>['tools']>[number];
 
-/** A text field the tools fill, e.g. `alt`: per locale if the config is localized */
+/**
+ * A field the tools fill, e.g. `alt`: a text, a select or a relationship (by its ID). Its
+ * settings default to the collection's field config.
+ */
 export type UploadMediaField =
   | string
   | {
       /** The field's name in the collection, also the tool parameter's name */
       name: string;
-      /** Whether the (default locale's) value is required. Default: `true` */
+      /** Whether the (default locale's) value is required. Default: the field's `required` */
       required?: boolean;
-      /** What the field holds, for the agent. Default: "The image's alt text" for `alt` */
+      /**
+       * What the field holds, for the agent. Default: "The image's alt text" for `alt`, a select's
+       * options, or "The ID of a <collection> document" for a relationship
+       */
       description?: string;
       /**
-       * `false` for a field that isn't localized, such as a select or a relationship (by its id,
-       * as a string): the tools then take one value, set when the document is created. Default:
-       * `true`, one value per locale if the config is localized
+       * Whether the tools take one value per locale. `false` takes one value, set when the
+       * document is created. Default: the field's `localized` (if the config is localized)
        */
       localized?: boolean;
     };
@@ -54,8 +69,8 @@ export type UploadMediaOptions = {
   /** The slug of the upload collection. Default: `'media'` */
   collection?: string;
   /**
-   * The text fields to fill, per locale if the config is localized (unless a field is
-   * `localized: false`). Default: `['alt']`
+   * The fields to fill: texts, selects or relationships, per locale if they are localized.
+   * Default: `['alt']`
    */
   fields?: UploadMediaField[];
   /**
@@ -94,13 +109,6 @@ export const toCamelCase = (value: string) =>
 export const collectionSettingsLabel = (slug: string) =>
   `${slug.charAt(0).toUpperCase()}${toCamelCase(slug).slice(1)}`;
 
-export type ResolvedField = {
-  name: string;
-  required: boolean;
-  description: string;
-  localized: boolean;
-};
-
 export type ResolvedTwoStepOptions = {
   storage: UploadStorage;
   maxBytes: number | undefined;
@@ -111,18 +119,26 @@ export type ResolvedTwoStepOptions = {
 
 export type ResolvedOptions = {
   collection: string;
-  fields: ResolvedField[];
+  fields: FieldOption[];
+  /** The fields' settings for a config, from the collection's field config */
+  fieldsFor: (config: SanitizedConfig | undefined) => ResolvedField[];
+  /** The base64 tool's description for a config */
+  descriptionFor: (config: SanitizedConfig | undefined) => string;
   mimeTypes: readonly string[];
   /** What the tools upload, for their descriptions: `'image'` if only images are accepted */
   kind: 'image' | 'file';
   checkContent: ContentCheck | undefined;
   maxBytes: number;
   name: string;
-  description: string;
   twoStep: ResolvedTwoStepOptions | undefined;
 };
 
-const listOf = (fields: ResolvedField[]) => fields.map((field) => `\`${field.name}\``).join(', ');
+/** Names joined with commas and "and", e.g. "`owner`, `project` and `category`" */
+function listOf(fields: ResolvedField[]) {
+  const names = fields.map((field) => `\`${field.name}\``);
+  const last = names.pop();
+  return names.length > 0 ? `${names.join(', ')} and ${last}` : (last ?? '');
+}
 
 /** The fields for the tools' descriptions, e.g. "its `alt` per locale and its `kind`" */
 export function fieldsList(fields: ResolvedField[]) {
@@ -179,24 +195,9 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   const kind = mimeTypes.every((mimeType) => mimeType.toLowerCase().startsWith('image/'))
     ? 'image'
     : 'file';
-  const fields = (options.fields ?? ['alt']).map((field): ResolvedField => {
-    const {
-      name: fieldName,
-      required = true,
-      description,
-      localized = true,
-    } = typeof field === 'string' ? { name: field } : field;
-    return {
-      name: fieldName,
-      required,
-      description:
-        description ??
-        (fieldName === 'alt'
-          ? `The ${kind}'s alt text`
-          : `The "${fieldName}" ${localized ? 'text' : 'value'}`),
-      localized,
-    };
-  });
+  const fields = (options.fields ?? ['alt']).map((field): FieldOption =>
+    typeof field === 'string' ? { name: field } : field,
+  );
 
   for (const field of fields) {
     if (fileParameterNames.has(field.name)) {
@@ -218,9 +219,24 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
   }
 
   const twoStep = resolveTwoStep(options.twoStep);
-  const description =
-    options.description ??
-    `Upload ${kind === 'image' ? 'an image' : 'a file'} to the "${collection}" collection${fieldsList(fields) ? `, with ${fieldsList(fields)}` : ''}. ` +
+
+  const fieldsByConfig = new WeakMap<object, ResolvedField[]>();
+  const fieldsFor = (config: SanitizedConfig | undefined) => {
+    if (!config) return fields.map((field) => fieldFromOptions(field, kind));
+
+    let resolved = fieldsByConfig.get(config);
+    if (!resolved) {
+      resolved = fields.map((field) => resolveField(field, { collection, config, kind }));
+      fieldsByConfig.set(config, resolved);
+    }
+    return resolved;
+  };
+  const descriptionFor = (config: SanitizedConfig | undefined) => {
+    if (options.description !== undefined) return options.description;
+
+    const list = fieldsList(fieldsFor(config));
+    return (
+      `Upload ${kind === 'image' ? 'an image' : 'a file'} to the "${collection}" collection${list ? `, with ${list}` : ''}. ` +
       `Returns the new document's id, to reference it in other documents, and its URL. Takes ` +
       `${mimeTypes.join(', ')} up to ${megabytes(maxBytes)}, as base64` +
       (twoStep
@@ -228,28 +244,30 @@ export function resolveOptions(options: UploadMediaOptions): ResolvedOptions {
           `bigger files, and any file on disk, use ${twoStep.createName} and ` +
           `${twoStep.completeName}, which upload the file with curl.`
         : '.') +
-      ` Only for API keys with "${collectionSettingsLabel(collection)}: create".`;
+      ` Only for API keys with "${collectionSettingsLabel(collection)}: create".`
+    );
+  };
 
   return {
     collection,
     fields,
+    fieldsFor,
+    descriptionFor,
     mimeTypes,
     kind,
     checkContent,
     maxBytes,
     name,
-    description,
     twoStep,
   };
 }
 
-const text = (description: string) => z.string().trim().min(1).describe(description);
-
-/** The text field parameters, which depend on the config's locales */
-export function textParameters(options: ResolvedOptions, localization: Localization) {
+/** The field parameters, which depend on the config's locales and the fields' config */
+export function textParameters(fields: ResolvedField[], localization: Localization) {
   const shape: z.ZodRawShape = {};
 
-  for (const field of options.fields) {
+  for (const field of fields) {
+    const text = (description: string) => valueSchema(field, description);
     if (!localization || !field.localized) {
       shape[field.name] = field.required
         ? text(field.description)
@@ -303,32 +321,33 @@ export function mimeTypeParameter(options: ResolvedOptions) {
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
-/** The texts to write, per locale (`undefined` without localization), from parsed arguments */
-export type TextsByLocale = Record<string, Record<string, string>>;
+/** The values to write, per locale (`unlocalized` without localization), from parsed arguments */
+export type TextsByLocale = Record<string, Record<string, number | string>>;
 
 /** The key of the texts without localization */
 export const unlocalized = '';
 
 export function textsByLocale(
-  options: ResolvedOptions,
+  fields: ResolvedField[],
   localization: Localization,
   args: Record<string, unknown>,
 ): TextsByLocale {
   const texts: TextsByLocale = {};
-  const add = (locale: string, field: string, value: unknown) => {
-    if (typeof value === 'string') texts[locale] = { ...texts[locale], [field]: value };
+  const add = (locale: string, field: ResolvedField, value: unknown) => {
+    const written = fieldValue(field, value);
+    if (written !== undefined) texts[locale] = { ...texts[locale], [field.name]: written };
   };
 
-  for (const field of options.fields) {
+  for (const field of fields) {
     const value = args[field.name];
     if (localization && !field.localized) {
       // Set with the create, which writes the default locale
-      add(localization.defaultLocale, field.name, value);
+      add(localization.defaultLocale, field, value);
     } else if (localization) {
       const perLocale = isRecord(value) ? value : {};
-      for (const locale of localization.locales) add(locale, field.name, perLocale[locale]);
+      for (const locale of localization.locales) add(locale, field, perLocale[locale]);
     } else {
-      add(unlocalized, field.name, value);
+      add(unlocalized, field, value);
     }
   }
 
@@ -348,32 +367,38 @@ export function apiKeyMayCreate(req: PayloadRequest, collection: string) {
   return isRecord(collectionSettings) && collectionSettings.create === true;
 }
 
+/** A tool's description and parameters for a config */
+type ToolDefinition = { description: string; parameters: z.ZodRawShape };
+
 /**
- * A tool whose parameters depend on the config's locales, plus `prepare`, which sets them for a
- * config. The plugin reads a tool's parameters on each request, after `overrideAuth`, which calls
- * `prepare`.
+ * A tool whose description and parameters depend on the config (its locales and the collection's
+ * fields), plus `prepare`, which sets them for a config. The plugin reads a tool's description and
+ * parameters on each request, after `overrideAuth`, which calls `prepare`.
  */
 export function localizedTool(
-  tool: Omit<MCPTool, 'parameters'>,
-  parametersFor: (localization: Localization) => z.ZodRawShape,
+  tool: Omit<MCPTool, 'description' | 'parameters'>,
+  definitionFor: (config: SanitizedConfig | undefined) => ToolDefinition,
 ) {
-  const parametersByConfig = new WeakMap<object, z.ZodRawShape>();
-  let parameters = parametersFor(undefined);
+  const definitionsByConfig = new WeakMap<object, ToolDefinition>();
+  let definition = definitionFor(undefined);
 
   return {
     tool: {
       ...tool,
+      get description() {
+        return definition.description;
+      },
       get parameters() {
-        return parameters;
+        return definition.parameters;
       },
     } satisfies MCPTool,
     prepare: (config: SanitizedConfig) => {
-      let configParameters = parametersByConfig.get(config);
-      if (!configParameters) {
-        configParameters = parametersFor(getLocalization(config));
-        parametersByConfig.set(config, configParameters);
+      let configDefinition = definitionsByConfig.get(config);
+      if (!configDefinition) {
+        configDefinition = definitionFor(config);
+        definitionsByConfig.set(config, configDefinition);
       }
-      parameters = configParameters;
+      definition = configDefinition;
     },
   };
 }
