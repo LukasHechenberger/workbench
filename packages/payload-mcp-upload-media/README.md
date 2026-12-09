@@ -247,7 +247,7 @@ withUploadMedia(mcpOptions, {
     createName: 'createAttachmentUpload',
     completeName: 'completeAttachmentUpload',
   },
-  // `organization`: a required relationship; `category`: a select ("invoice", "photo")
+  // `organization`: a required relationship; `category`: a select ("invoice", "receipt")
   fields: ['organization', { name: 'category', description: 'What the file is' }],
 });
 ```

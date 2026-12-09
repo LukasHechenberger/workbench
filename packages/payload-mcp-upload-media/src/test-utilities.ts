@@ -44,13 +44,17 @@ export const collections = [
     fields: [
       text('alt', { required: true }),
       text('caption'),
-      { name: 'kind', type: 'select', options: ['photo', { label: 'Logo', value: 'logo' }] },
+      {
+        name: 'category',
+        type: 'select',
+        options: ['invoice', { label: 'Receipt', value: 'receipt' }],
+      },
     ],
   },
   { slug: 'photos', fields: [text('alt', { required: true })] },
   { slug: 'product-images', fields: [text('alt', { required: true }), text('caption')] },
   {
-    slug: 'user-media',
+    slug: 'attachments',
     fields: [
       // Inside a row, as the admin shows it
       {
@@ -62,7 +66,7 @@ export const collections = [
             relationTo: 'organizations',
             required: true,
           },
-          { name: 'kind', type: 'select', options: ['logo', 'photo'] },
+          { name: 'category', type: 'select', options: ['invoice', 'receipt'] },
         ],
       },
     ],

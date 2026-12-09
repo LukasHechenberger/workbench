@@ -140,7 +140,7 @@ function listOf(fields: ResolvedField[]) {
   return names.length > 0 ? `${names.join(', ')} and ${last}` : (last ?? '');
 }
 
-/** The fields for the tools' descriptions, e.g. "its `alt` per locale and its `kind`" */
+/** The fields for the tools' descriptions, e.g. "its `alt` per locale and its `category`" */
 export function fieldsList(fields: ResolvedField[]) {
   const localized = fields.filter((field) => field.localized);
   const other = fields.filter((field) => !field.localized);
