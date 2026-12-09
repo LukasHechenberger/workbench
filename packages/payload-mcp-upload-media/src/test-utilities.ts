@@ -30,11 +30,56 @@ export const rejectionMessage = (promise: Promise<unknown>) =>
     (error: unknown) => (error instanceof Error ? error.message : String(error)),
   );
 
+const text = (name: string, settings: Record<string, unknown> = {}) => ({
+  name,
+  type: 'text',
+  localized: true,
+  ...settings,
+});
+
+/** The collections of the test configs, with the fields the tests fill */
+export const collections = [
+  {
+    slug: 'media',
+    fields: [
+      text('alt', { required: true }),
+      text('caption'),
+      {
+        name: 'category',
+        type: 'select',
+        options: ['invoice', { label: 'Receipt', value: 'receipt' }],
+      },
+    ],
+  },
+  { slug: 'photos', fields: [text('alt', { required: true })] },
+  { slug: 'product-images', fields: [text('alt', { required: true }), text('caption')] },
+  {
+    slug: 'attachments',
+    fields: [
+      // Inside a row, as the admin shows it
+      {
+        type: 'row',
+        fields: [
+          {
+            name: 'organization',
+            type: 'relationship',
+            relationTo: 'organizations',
+            required: true,
+          },
+          { name: 'category', type: 'select', options: ['invoice', 'receipt'] },
+        ],
+      },
+    ],
+  },
+  { slug: 'organizations', fields: [{ name: 'name', type: 'text' }] },
+];
+
 export const localized = {
+  collections,
   localization: { localeCodes: ['en', 'de', 'fr', 'it'], defaultLocale: 'en' },
   routes: { api: '/api' },
 };
-export const notLocalized = { localization: false, routes: { api: '/api' } };
+export const notLocalized = { collections, localization: false, routes: { api: '/api' } };
 
 export const mediaPluginOptions: MCPPluginConfig = { collections: { media: { enabled: true } } };
 
