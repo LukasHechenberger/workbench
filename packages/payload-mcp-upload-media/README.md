@@ -232,9 +232,9 @@ The key then needs "ProductImages: create" (the plugin's label for the collectio
 Each entry of `fields` is a field of the collection. When the MCP endpoint handles a request, the tools read the field's config and derive their parameters from it:
 
 - **`localized`**: a localized field (with `localization` in the config) takes one value per locale, e.g. `{ "en": "A red bike", "de": "Ein rotes Fahrrad" }`. Any other field takes one value, set when the document is created.
-- **`required`**: a required field's value (the default locale's, if localized) must be given; the others can be left out.
+- **`required`**: a required field's value (the default locale's, if localized) must be given; the others can be left out. `alt` is required by default, also if the collection doesn't require it (as in 0.2); `{ name: 'alt', required: false }` makes it optional.
 - **Select and radio fields** take one of their options' values (an `enum` in the tool's schema), and the default description lists them.
-- **Relationship and upload fields** take the ID of a document of the related collection, and the default description says so ("The ID of a "organizations" document"). If that collection has numeric IDs (a `number` `id` field, or the database's default, e.g. Postgres's `serial`), the ID must be numeric and is sent as a number.
+- **Relationship and upload fields** take the ID of a document of the related collection, and the default description says so ("The ID of a document in the "organizations" collection"). If that collection has numeric IDs (a `number` `id` field, or the database's default, e.g. Postgres's `serial`), the ID must be numeric and is sent as a number.
 - Text, textarea, email, code and date fields take a string.
 
 The options' `localized`, `required` and `description` win over the field config. An upload collection whose documents belong to an organization and have an optional category:
@@ -252,7 +252,7 @@ withUploadMedia(mcpOptions, {
 });
 ```
 
-A field the collection doesn't have, a type the tools can't fill (rich text, JSON, arrays, groups, …), a field with `hasMany`, or a relationship to several collections is refused with an error on the first MCP request. Payload's validation and access control still apply: the user must be allowed to create the document with those values.
+A field the collection doesn't have, a type the tools can't fill (rich text, JSON, arrays, groups, …), a field with `hasMany`, or a relationship to several collections makes the tools that take it fail: their description says they are misconfigured and why, and calls return that error. The rest of the MCP endpoint keeps working. Until the first MCP request, e.g. in the API key checkbox's description in the admin, the tools' descriptions only know what the options say about the fields. Payload's validation and access control still apply: the user must be allowed to create the document with those values.
 
 ## Other files (video, audio, PDF)
 

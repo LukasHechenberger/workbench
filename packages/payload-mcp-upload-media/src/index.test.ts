@@ -394,7 +394,9 @@ describe('uploadMedia', () => {
     ).toBe(false);
     const shape = z.object(tool.parameters).shape;
     expect(shape.category?.description).toBe('The "category": one of "invoice", "receipt"');
-    expect(shape.organization?.description).toBe('The ID of a "organizations" document');
+    expect(shape.organization?.description).toBe(
+      'The ID of a document in the "organizations" collection',
+    );
     expect(tool.description).toContain('with its `organization` and `category`.');
   });
 
@@ -454,6 +456,37 @@ describe('uploadMedia', () => {
     });
     await call({ ...(await png()), organization: '43' }, serial);
     expect(serial.create.mock.calls[0]?.[0]).toMatchObject({ data: { organization: 43 } });
+  });
+
+  test('requires `alt` by default, also if the collection does not', async () => {
+    const config = withField({ name: 'alt', type: 'text' });
+    const { call } = setup();
+
+    const { parameters } = await call(await png('Bike'), mcpRequest({ config }));
+    expect(parameters.safeParse(await png()).success).toBe(false);
+    const optional = setup({ fields: [{ name: 'alt', required: false }] });
+    const result = await optional.call(await png(), mcpRequest({ config }));
+    expect(result.parameters.safeParse(await png()).success).toBe(true);
+  });
+
+  test('fails only its own tools when a field does not fit the collection', async () => {
+    const { withTool, tool, toolNamed } = setup({ fields: ['title'] });
+    const request = mcpRequest();
+
+    // `overrideAuth` runs for every MCP request: the other tools keep working
+    expect(await withTool.overrideAuth?.(request.req, async () => request.accessSettings)).toBe(
+      request.accessSettings,
+    );
+    expect(tool.description).toStartWith(
+      'This tool is misconfigured and doesn\'t work: uploadMedia: the "media" collection has no field "title"',
+    );
+    expect(tool.parameters).toEqual({});
+    expect(toolNamed('createMediaUpload').description).toStartWith('This tool is misconfigured');
+    // The completion tool doesn't depend on the fields
+    expect(toolNamed('completeMediaUpload').description).toStartWith('Step 2 of 2');
+    expect(
+      await rejectionMessage(Promise.resolve(tool.handler(await png(), request.req, {}))),
+    ).toMatch('has no field "title"');
   });
 
   test("refuses fields the collection doesn't have, or that take other values", async () => {

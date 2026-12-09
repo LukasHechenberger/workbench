@@ -7,6 +7,7 @@ import {
   defaultMimeTypes,
   isMimeType,
   megabytes,
+  UploadMediaError,
 } from './decode';
 import {
   type FieldOption,
@@ -32,11 +33,14 @@ export type UploadMediaField =
   | {
       /** The field's name in the collection, also the tool parameter's name */
       name: string;
-      /** Whether the (default locale's) value is required. Default: the field's `required` */
+      /**
+       * Whether the (default locale's) value is required. Default: `true` for `alt`, the field's
+       * `required` for other fields
+       */
       required?: boolean;
       /**
        * What the field holds, for the agent. Default: "The image's alt text" for `alt`, a select's
-       * options, or "The ID of a <collection> document" for a relationship
+       * options, or "The ID of a document in the <collection> collection" for a relationship
        */
       description?: string;
       /**
@@ -379,12 +383,34 @@ export function localizedTool(
   tool: Omit<MCPTool, 'description' | 'parameters'>,
   definitionFor: (config: SanitizedConfig | undefined) => ToolDefinition,
 ) {
-  const definitionsByConfig = new WeakMap<object, ToolDefinition>();
+  const definitionsByConfig = new WeakMap<object, ToolDefinition | Error>();
   let definition = definitionFor(undefined);
+
+  /** The tool's definition for a config, or the error of a `fields` entry that doesn't fit it */
+  const definitionOf = (config: SanitizedConfig) => {
+    let configDefinition = definitionsByConfig.get(config);
+    if (!configDefinition) {
+      try {
+        configDefinition = definitionFor(config);
+      } catch (error) {
+        configDefinition = error instanceof Error ? error : new Error(String(error));
+      }
+      definitionsByConfig.set(config, configDefinition);
+    }
+    return configDefinition;
+  };
 
   return {
     tool: {
       ...tool,
+      // A misconfigured tool fails on its own calls only, not the whole MCP endpoint
+      handler: async (args, req, extra) => {
+        const configDefinition = definitionOf(req.payload.config);
+        if (configDefinition instanceof Error) {
+          throw new UploadMediaError(configDefinition.message, { cause: configDefinition });
+        }
+        return tool.handler(args, req, extra);
+      },
       get description() {
         return definition.description;
       },
@@ -393,12 +419,14 @@ export function localizedTool(
       },
     } satisfies MCPTool,
     prepare: (config: SanitizedConfig) => {
-      let configDefinition = definitionsByConfig.get(config);
-      if (!configDefinition) {
-        configDefinition = definitionFor(config);
-        definitionsByConfig.set(config, configDefinition);
-      }
-      definition = configDefinition;
+      const configDefinition = definitionOf(config);
+      definition =
+        configDefinition instanceof Error
+          ? {
+              description: `This tool is misconfigured and doesn't work: ${configDefinition.message}`,
+              parameters: {},
+            }
+          : configDefinition;
     },
   };
 }

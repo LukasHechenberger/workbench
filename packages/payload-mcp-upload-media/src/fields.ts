@@ -51,15 +51,21 @@ function hasNumericIds(config: FieldsConfig, slug: string) {
 
 const quoted = (values: readonly string[]) => values.map((value) => `"${value}"`).join(', ');
 
-/** A field's settings without the collection's config: the options' values, or the defaults */
+/** Whether a field is required by default: `alt` always (as before 0.3), others as configured */
+const requiredByDefault = (name: string, configured: boolean) => name === 'alt' || configured;
+
+/**
+ * A field's settings without the collection's config, e.g. for the description the plugin reads
+ * when it starts: only what the options say, so it claims no locales the field may not have
+ */
 export function fieldFromOptions(option: FieldOption, kind: 'image' | 'file'): ResolvedField {
-  const { name, required = true, localized = true } = option;
+  const { name } = option;
   return {
     name,
-    required,
-    localized,
+    required: option.required ?? requiredByDefault(name, false),
+    localized: option.localized === true,
     description:
-      option.description ?? (name === 'alt' ? `The ${kind}'s alt text` : `The "${name}" text`),
+      option.description ?? (name === 'alt' ? `The ${kind}'s alt text` : `The "${name}" value`),
   };
 }
 
@@ -96,12 +102,13 @@ export function resolveField(
   if ('hasMany' in field && field.hasMany === true) {
     throw new Error(
       `uploadMedia: the field "${name}" of "${collection}" takes several values (\`hasMany\`), ` +
-        'which the tools don’t support.',
+        "which the tools don't support.",
     );
   }
 
   const localized = Boolean(config.localization) && (option.localized ?? field.localized === true);
-  const required = option.required ?? ('required' in field && field.required === true);
+  const required =
+    option.required ?? requiredByDefault(name, 'required' in field && field.required === true);
   const base = { name, required, localized };
 
   switch (field.type) {
@@ -125,17 +132,21 @@ export function resolveField(
       if (typeof relationTo !== 'string') {
         throw new Error(
           `uploadMedia: the field "${name}" of "${collection}" relates to several collections, ` +
-            'which the tools don’t support.',
+            "which the tools don't support.",
         );
       }
       return {
         ...base,
         numericId: hasNumericIds(config, relationTo),
-        description: option.description ?? `The ID of a "${relationTo}" document`,
+        description: option.description ?? `The ID of a document in the "${relationTo}" collection`,
       };
     }
     default: {
-      return { ...base, description: fieldFromOptions(option, kind).description };
+      return {
+        ...base,
+        description:
+          option.description ?? (name === 'alt' ? `The ${kind}'s alt text` : `The "${name}" text`),
+      };
     }
   }
 }
